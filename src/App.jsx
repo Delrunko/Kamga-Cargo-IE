@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { load, save, uid, syncAll, addActivity, loadSession, saveSession, clearSession } from './db.js';
+import { load, save, uid, syncAll, addActivity, loadSession, saveSession, clearSession, authenticate, isSupabaseConfigured, loadRemoteData, nextRemoteNumber, logout } from './db.js';
 import { Recu, Devis, printDoc, fmt, dt } from './Docs.jsx';
 import { fx, reduce } from './fx.js';
 import { exportCsv } from './exports.js';
@@ -36,21 +36,26 @@ function Footer() {
   return <footer className="app-footer">Réalisé par <a href="https://groupe-bigdatacenter.com/" target="_blank" rel="noopener noreferrer">BigDataCenter &amp; IA</a></footer>;
 }
 
-function Login({ users, onLogin }) {
+function Login({ users, onLogin, remote }) {
   const [l, setL] = useState(''), [p, setP] = useState(''), [err, setErr] = useState('');
   useEffect(() => { fx(g => { g.timeline().from('.login', { y: 50, opacity: 0, duration: .6, ease: 'power3.out' })
     .from('.login .stripe', { scaleX: 0, transformOrigin: 'left', duration: .5, ease: 'power2.out' }, '-=.2')
     .from('.login form > *', { y: 14, opacity: 0, stagger: .08, duration: .35, clearProps: 'all' }, '-=.2'); }); }, []);
-  const go = ev => {
+  const go = async ev => {
     ev.preventDefault();
-    const u = users.find(x => x.login === l && x.pass === p);
-    if (u) onLogin({ id: u.id, nom: u.nom, role: u.role });
-    else { setErr('Identifiant ou mot de passe incorrect.'); fx(g => g.fromTo('.login', { x: -10 }, { x: 0, duration: .5, ease: 'elastic.out(1,.3)' })); }
+    try {
+      const u = await onLogin(l, p);
+      if (!u) throw new Error('Identifiant ou mot de passe incorrect.');
+    } catch (error) {
+      setErr(error.message || 'Connexion impossible.');
+      fx(g => g.fromTo('.login', { x: -10 }, { x: 0, duration: .5, ease: 'elastic.out(1,.3)' }));
+    }
   };
   return <div className="auth-shell"><div className="login card"><div className="stripe"/><h2>Kamga Cargo</h2><p>Connectez-vous pour ouvrir le facturier.</p>
-    <form onSubmit={go}><input aria-label="Identifiant" placeholder="Identifiant" value={l} onChange={x => setL(x.target.value)} required/>
+    <form onSubmit={go}><input aria-label={remote ? 'Adresse e-mail' : 'Identifiant'} placeholder={remote ? 'Adresse e-mail' : 'Identifiant'} type={remote ? 'email' : 'text'} value={l} onChange={x => setL(x.target.value)} required/>
       <input aria-label="Mot de passe" type="password" placeholder="Mot de passe" value={p} onChange={x => setP(x.target.value)} required/>
-      <button>Se connecter</button></form><p className="err" role="alert">{err}</p><small>Démo : admin/admin123 · caisse/caisse123 · agent/agent123</small></div><Footer/></div>;
+      <button>Se connecter</button></form><p className="err" role="alert">{err}</p>
+      {remote ? <small>Connexion sécurisée Supabase — identifiant : adresse e-mail.</small> : <small>Mode local de démonstration : admin/admin123 · caisse/caisse123 · agent/agent123</small>}</div><Footer/></div>;
 }
 
 function Panel({ children }) {
@@ -88,6 +93,7 @@ export default function App() {
   const [trackingRef, setTrackingRef] = useState(() => decodeURIComponent((location.hash.match(/^#\/suivi\/(.+)$/) || [])[1] || ''));
   const [printer, setPrinter] = useState(null), [printerMessage, setPrinterMessage] = useState(''), [printerTest, setPrinterTest] = useState(true), [bytePreview, setBytePreview] = useState('');
   const [reportPeriod, setReportPeriod] = useState('jour'), [printClosureId, setPrintClosureId] = useState('');
+  const [remoteState, setRemoteState] = useState(() => isSupabaseConfigured() && loadSession()?.remote ? 'loading' : 'local');
   const mainRef = useRef();
   useEffect(() => { if (!d.loadError) save(d); }, [d]);
   useEffect(() => {
@@ -95,9 +101,33 @@ export default function App() {
     window.addEventListener('hashchange', updateRoute);
     return () => window.removeEventListener('hashchange', updateRoute);
   }, []);
+  useEffect(() => {
+    if (!user?.remote) { setRemoteState('local'); return; }
+    let active = true;
+    setRemoteState('loading');
+    (async () => {
+      try {
+        const result = await syncAll(d);
+        if (!result.ok) throw new Error(result.msg);
+        const remoteData = await loadRemoteData(d);
+        if (active) { setD(remoteData); setRemoteState('connected'); }
+      } catch (error) {
+        console.error('Chargement ou synchronisation Supabase impossible.', error);
+        if (active) { setRemoteState('error'); setToast('Connexion active; les données locales restent conservées. Synchronisez à nouveau : ' + error.message); }
+      }
+    })();
+    return () => { active = false; };
+  }, [user?.id]);
   const upd = f => setD(prev => { const next = structuredClone(prev); f(next); return next; });
 
-  useEffect(() => { if (user && mainRef.current) fx(g => g.from(mainRef.current.querySelectorAll('.rise'), { y: 22, opacity: 0, duration: .5, stagger: .06, ease: 'power2.out', clearProps: 'all' })); }, [tab, user]);
+  useEffect(() => {
+    if (!user || !mainRef.current) return;
+    fx(g => {
+      const tl = g.timeline();
+      tl.from(mainRef.current.querySelectorAll('.rise'), { y: 22, opacity: 0, duration: .5, stagger: .055, ease: 'power2.out', clearProps: 'all' });
+      if (tab === 'dash') tl.from('.hero-route', { strokeDashoffset: 280, duration: 1.4, ease: 'power2.out' }, '-=.45');
+    });
+  }, [tab, user]);
   useEffect(() => { if (lastId) fx(g => g.fromTo('.fresh', { backgroundColor: '#fff3b0', x: -24, opacity: 0 }, { backgroundColor: '#ffffff', x: 0, opacity: 1, duration: .9, ease: 'power2.out', clearProps: 'x,opacity,backgroundColor' })); }, [lastId]);
   useEffect(() => { if (view) fx(g => { g.from('.modal', { opacity: 0, duration: .25 }); g.from('.sheet', { y: 60, scale: .95, opacity: 0, duration: .5, ease: 'power3.out', clearProps: 'all' }); }); }, [view]);
   useEffect(() => { const h = e => { const b = e.target.closest('button'); if (b) fx(g => g.fromTo(b, { scale: .93 }, { scale: 1, duration: .4, ease: 'back.out(3)', clearProps: 'transform' })); }; document.addEventListener('click', h); return () => document.removeEventListener('click', h); }, []);
@@ -114,18 +144,51 @@ export default function App() {
         {shipment.dateArrivee && <p>Arrivé le {dt(shipment.dateArrivee)}</p>}</section> : <p className="card">Aucun colis trouvé pour cette référence.</p>}
       <a href="#">Retour à l’application</a></div>;
   }
-  if (!user) return <Login users={d.users} onLogin={u => {
-    upd(n => addActivity(n, u, 'Connexion', 'Session ouverte'));
-    saveSession(u); setUser(u); setTab(u.role === 'admin' ? 'dash' : 'colis');
+  if (!user || (isSupabaseConfigured() && !user.remote)) return <Login users={d.users} remote={isSupabaseConfigured()} onLogin={async (login, password) => {
+    const signedIn = await authenticate(login, password, d.localUsers || d.users);
+    if (!signedIn) return null;
+    if (signedIn.remote) {
+      const localCount = d.colis.length + d.docs.length + d.clients.length + d.activity.length + d.closures.length;
+      if (localCount && !window.confirm('Importer les données locales dans Supabase avant de charger les données partagées ? ' + d.colis.length + ' colis, ' + d.docs.length + ' documents, ' + d.clients.length + ' clients, ' + d.activity.length + ' entrées du journal et ' + d.closures.length + ' clôtures. Les numéros et données existants seront conservés; un conflit de document sera signalé sans effacement.')) {
+        await logout();
+        throw new Error('Connexion annulée; vos données locales sont inchangées.');
+      }
+      saveSession(signedIn);
+      setRemoteState('loading');
+    }
+    upd(n => addActivity(n, signedIn, 'Connexion', 'Session ouverte'));
+    saveSession(signedIn); setUser(signedIn); setTab(signedIn.role === 'admin' ? 'dash' : 'colis');
+    return signedIn;
   }}/>;
+  if (user?.remote && remoteState === 'loading') return <main className="remote-loading" role="status" aria-live="polite">
+    <div className="sync-spinner" aria-hidden="true"/><h1>Connexion à Supabase</h1>
+    <p>Synchronisation des données locales et chargement de l’espace partagé…</p>
+  </main>;
   const can = a => PERM[user.role].includes(a);
+  const synchronize = async () => {
+    setRemoteState('loading');
+    const result = await syncAll(d);
+    if (!result.ok) {
+      setRemoteState(user.remote ? 'error' : 'local');
+      alert(result.msg + '\n' + pending + ' élément(s) en attente.');
+      return;
+    }
+    if (user.remote) {
+      try {
+        const remoteData = await loadRemoteData(d);
+        setD(remoteData); setRemoteState('connected');
+      } catch (error) {
+        setRemoteState('error'); alert('Synchronisation effectuée, mais rechargement Supabase impossible : ' + error.message);
+      }
+    } else { setRemoteState('local'); alert(result.msg + '\n' + pending + ' élément(s) en attente.'); }
+  };
   const recus = d.docs.filter(x => x.type === 'recu' && !x.annule);
   const paye = c => recus.filter(x => x.colisId === c.id).reduce((s, x) => s + x.avance, 0);
   const frais = c => storageInfo(c, d.settings).fee;
   const remise = c => Number(c.remiseMagasinage || 0);
   const totalDu = c => Math.max(0, c.montant + frais(c) - remise(c));
   const reste = c => Math.max(0, totalDu(c) - paye(c));
-  const pending = [...d.colis, ...d.docs].filter(x => !x.synced).length;
+  const pending = [...d.colis, ...d.docs, ...d.activity, ...d.closures].filter(x => !x.remoteId).length + (d.settingsDirty ? 1 : 0);
   const closeView = () => window.gsap && !reduce() ? window.gsap.to('.modal', { opacity: 0, duration: .2, onComplete: () => setView(null) }) : setView(null);
   const hasReceipt = c => d.docs.some(x => x.type === 'recu' && x.colisId === c.id);
 
@@ -144,7 +207,7 @@ export default function App() {
     setOpen(false); setEditId(null); setLastId(id); setToast((editId ? 'Colis ' : 'Colis ') + f.ref + (editId ? ' modifié' : ' enregistré'));
   };
 
-  const makeDoc = (c, type) => {
+  const makeDoc = async (c, type) => {
     let avance = 0, modePaiement = '';
     if (type === 'recu') {
       const resteColis = reste(c);
@@ -157,7 +220,14 @@ export default function App() {
       avance = a;
     }
     const key = type === 'recu' ? 'nextRecu' : 'nextDevis', num = d.settings[key];
-    const numero = type === 'recu' ? String(num).padStart(7, '0') : 'D-' + String(num).padStart(4, '0');
+    let numero;
+    try {
+      numero = user.remote ? await nextRemoteNumber(type) :
+        (type === 'recu' ? String(num).padStart(7, '0') : 'D-' + String(num).padStart(4, '0'));
+    } catch (error) {
+      alert('Impossible de réserver un numéro Supabase. Aucun document n’a été créé.\n' + error.message);
+      return;
+    }
     const fee = frais(c), discount = remise(c);
     const doc = { id: uid(), type, numero, colisId: c.id, ref: c.ref, nom: c.nom, tel: c.tel, cartons: c.cartons, cbm: c.cbm, pu: c.pu,
       forfait: c.forfait, montant: c.montant, fraisMagasinage: fee, remiseMagasinage: discount, motifRemise: c.motifRemise || '',
@@ -175,7 +245,7 @@ export default function App() {
     if (!reason || !reason.trim()) { alert('Le motif est obligatoire.'); return; }
     upd(n => {
       const target = n.docs.find(x => x.id === doc.id);
-      target.annule = true; target.motifAnnulation = reason.trim(); target.annuleLe = new Date().toISOString(); target.annulePar = user.nom;
+      target.annule = true; target.annuleSynced = false; target.motifAnnulation = reason.trim(); target.annuleLe = new Date().toISOString(); target.annulePar = user.nom;
       addActivity(n, user, 'Annulation', (doc.type === 'recu' ? 'Reçu ' : 'Devis ') + doc.numero + ' — ' + reason.trim());
     });
     if (view?.id === doc.id) setView({ ...doc, annule: true, motifAnnulation: reason.trim() });
@@ -235,7 +305,7 @@ export default function App() {
     if (!window.confirm('Remplacer le logo utilisé sur les documents ?')) { ev.target.value = ''; return; }
     const reader = new FileReader();
     reader.onload = () => {
-      upd(n => { n.settings.logo = String(reader.result); addActivity(n, user, 'Modification', 'Logo de la société'); });
+      upd(n => { n.settings.logo = String(reader.result); n.settingsDirty = true; addActivity(n, user, 'Modification', 'Logo de la société'); });
       setToast('Logo enregistré');
     };
     reader.onerror = () => alert('Impossible de lire ce fichier image.');
@@ -292,17 +362,65 @@ export default function App() {
   const jour = recus.filter(x => x.date === today()).reduce((s, x) => s + x.avance, 0);
   const total = recus.reduce((s, x) => s + x.avance, 0);
   const creances = d.colis.reduce((s, c) => s + reste(c), 0);
+  const statusCounts = Object.fromEntries(STAT.map(status => [status, d.colis.filter(c => c.statut === status).length]));
+  const recentParcels = d.colis.slice(0, 4);
+  const recentActivity = d.activity.slice(0, 3);
+  const formattedToday = new Date().toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 
   return <div className="shell">
-    <aside className="side"><div className="brand">{d.settings.logo ? <img className="brand-logo" src={d.settings.logo} alt="Logo Kamga Cargo"/> : <i>KC</i>} Kamga Cargo</div>
-      {tabs.map(k => <button key={k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}><span>{ICON[k]}</span>{TITLES[k]}</button>)}
+    <aside className="side"><div className="brand">{d.settings.logo ? <img className="brand-logo" src={d.settings.logo} alt="Logo Kamga Cargo"/> : <i>KC</i>}<span>Kamga Cargo<small>LOGISTICS SUITE</small></span></div>
+      <p className="nav-caption">ESPACE DE TRAVAIL</p>
+      <nav className="side-nav" aria-label="Navigation principale">{tabs.map(k => <button key={k} className={tab === k ? 'on' : ''} aria-current={tab === k ? 'page' : undefined} onClick={() => setTab(k)}><span className="nav-icon">{ICON[k]}</span>{TITLES[k]}{k === 'colis' && pending > 0 && <span className="nav-count">{pending}</span>}</button>)}</nav>
+      <div className="sidebar-status"><span className="status-light"/>Espace local sécurisé<small>{pending} élément(s) à synchroniser</small></div>
+      <div className="sidebar-user"><span className="avatar">{user.nom.slice(0, 1).toUpperCase()}</span><span>{user.nom}<small>{user.role}</small></span></div>
     </aside>
-    <div className="content"><div className="top">{d.settings.logo && <img className="header-logo" src={d.settings.logo} alt="Logo Kamga Cargo"/>}<h1>{TITLES[tab]}</h1><span className="chip">{user.nom} · {user.role}</span>
-      <button className="sec" onClick={async () => { const r = await syncAll(d); alert(r.msg + '\n' + pending + ' élément(s) en attente.'); }}>Synchro ({pending})</button>
-      <button className="sec" onClick={() => { clearSession(); setUser(null); }}>Quitter</button></div>
+    <div className="content"><div className="top"><div className="top-heading"><span className="top-kicker">KAMGA CARGO <i>/</i> OPÉRATIONS</span><h1>{TITLES[tab]}</h1></div>
+      <div className="top-actions"><span className="today-label">{formattedToday}</span><span className={'remote-status '+remoteState}>{remoteState === 'connected' ? 'Supabase connecté' : remoteState === 'loading' ? 'Synchronisation…' : remoteState === 'error' ? 'Hors ligne / erreur' : 'Mode local'} · {pending} en attente</span>
+        <button className="sync-button" onClick={synchronize} disabled={remoteState === 'loading'}><span className="sync-dot"/>Synchroniser</button>
+        <button className="logout-button" aria-label="Quitter la session" title="Quitter la session" onClick={async () => { try { await logout(); } catch (error) { alert('Déconnexion Supabase impossible : ' + error.message); } finally { clearSession(); setUser(null); } }}>↗</button></div></div>
       <main ref={mainRef}>
-        {tab === 'dash' && can('dash') && <div className="kpis"><Kpi v={jour} l="Encaissé aujourd'hui"/><Kpi v={total} l="Total encaissé"/>
-          <Kpi v={creances} l="Créances non soldées"/><Kpi v={d.colis.length} unit="" l="Colis enregistrés"/></div>}
+        {tab === 'dash' && can('dash') && <>
+          <section className="dash-hero rise">
+            <div className="hero-copy"><p className="eyebrow"><span className="eyebrow-line"/>VOTRE COCKPIT LOGISTIQUE</p>
+              <h2>Bonjour, {user.nom.split(' ')[0]}<span>.</span></h2>
+              <p>Gardez le cap sur chaque expédition. Voici l’essentiel de vos opérations aujourd’hui.</p>
+              <div className="hero-actions">{can('colis') && <button onClick={() => { setTab('colis'); setOpen(true); setEditId(null); setSelectedClient(null); }}>＋ Nouveau colis</button>}
+                <button className="hero-secondary" onClick={() => setTab('colis')}>Suivre les expéditions <span>↗</span></button></div>
+            </div>
+            <div className="hero-visual" aria-hidden="true"><div className="hero-orbit orbit-one"/><div className="hero-orbit orbit-two"/>
+              <svg className="route-map" viewBox="0 0 360 220" fill="none"><path className="hero-route" d="M56 157C105 157 93 71 158 71s47 90 104 90 29-78 54-78" stroke="currentColor" strokeWidth="2" strokeDasharray="5 7"/>
+                <circle cx="56" cy="157" r="8" fill="#e9b65a"/><circle cx="158" cy="71" r="7" fill="#fff"/><circle cx="262" cy="161" r="7" fill="#fff"/><circle cx="316" cy="83" r="9" fill="#e9b65a"/>
+                <circle cx="56" cy="157" r="17" stroke="#e9b65a" strokeOpacity=".35"/><circle cx="316" cy="83" r="19" stroke="#e9b65a" strokeOpacity=".3"/></svg>
+              <div className="route-label route-start">DOUALA <small>ORIGINE</small></div><div className="route-label route-end">DESTINATION <small>EN ROUTE</small></div>
+              <div className="route-card"><span className="route-card-icon">↗</span><span>Votre activité<small>{d.colis.length} expéditions suivies</small></span><b>LIVE</b></div>
+            </div>
+            <div className="hero-grain"/>
+          </section>
+          <div className="section-heading rise"><div><p className="eyebrow">VUE D’ENSEMBLE</p><h2>Les chiffres clés</h2></div><span className="overview-date">{formattedToday}</span></div>
+          <div className="kpis"><Kpi v={jour} l="Encaissé aujourd’hui"/><Kpi v={total} l="Total encaissé"/>
+            <Kpi v={creances} l="Créances à recouvrer"/><Kpi v={d.colis.length} unit="" l="Colis enregistrés"/></div>
+          <div className="dash-grid">
+            <section className="dash-panel recent-panel rise"><div className="panel-heading"><div><p className="eyebrow">SUIVI EN TEMPS RÉEL</p><h2>Dernières expéditions</h2></div>
+              <button className="text-action" onClick={() => setTab('colis')}>Tout voir <span>↗</span></button></div>
+              {recentParcels.length ? <div className="parcel-list">{recentParcels.map(c => <button className="dash-parcel" key={c.id} onClick={() => { setQ(c.ref); setTab('colis'); }}>
+                <span className={'parcel-icon ' + (c.statut === 'Arrivé' ? 'arrived' : c.statut === 'Retiré' ? 'picked' : '')}>↗</span>
+                <span className="parcel-info"><b>{c.ref} <small>{c.nom}</small></b><small>{c.cartons} carton(s) · {c.cbm} CBM</small></span>
+                <span className={'parcel-status ' + (c.statut === 'Arrivé' ? 'arrived' : c.statut === 'Retiré' ? 'picked' : '')}><i/>{c.statut}</span>
+                <span className="parcel-balance">{fmt(reste(c))}<small>FCFA à régler</small></span><span className="parcel-arrow">→</span>
+              </button>)}</div> : <div className="dash-empty"><span>↗</span><b>Tout commence ici</b><p>Enregistrez votre premier colis pour suivre son parcours.</p>{can('colis') && <button onClick={() => { setTab('colis'); setOpen(true); }}>Créer un colis</button>}</div>}
+            </section>
+            <section className="dash-panel status-panel rise"><div className="panel-heading"><div><p className="eyebrow">FLUX LOGISTIQUE</p><h2>État des colis</h2></div><span className="live-tag"><i/> EN DIRECT</span></div>
+              <div className="status-total"><b>{d.colis.length}</b><span>expéditions au total</span></div>
+              <div className="status-track" aria-label={statusCounts[STAT[0]] + ' en transit, ' + statusCounts[STAT[1]] + ' arrivés, ' + statusCounts[STAT[2]] + ' retirés'}>
+                {STAT.map((status, index) => <span key={status} className={'track-segment segment-' + index} style={{ width: (d.colis.length ? Math.max(statusCounts[status] / d.colis.length * 100, statusCounts[status] ? 3 : 0) : 0) + '%' }}/>)}
+              </div>
+              <div className="status-legend">{STAT.map((status, index) => <button key={status} onClick={() => { setFilters({ ...filters, status }); setTab('colis'); }}>
+                <i className={'legend-dot dot-' + index}/><span>{status}</span><b>{statusCounts[status]}</b></button>)}</div>
+              <div className="activity-mini"><div className="activity-mini-heading"><b>Activité récente</b>{can('journal') && <button onClick={() => setTab('journal')}>Journal ↗</button>}</div>
+                {recentActivity.length ? recentActivity.map(item => <div className="activity-line" key={item.id}><span/><p><b>{item.utilisateur}</b> {item.action.toLowerCase()}<small>{item.element}</small></p></div>) : <p className="activity-empty">Les événements apparaîtront ici.</p>}</div>
+            </section>
+          </div>
+        </>}
 
         {tab === 'colis' && <>
           <div className="tools rise"><input aria-label="Rechercher un colis" placeholder="Rechercher (référence, nom, téléphone)" value={q} onChange={e => setQ(e.target.value)}/>
@@ -405,17 +523,18 @@ export default function App() {
         </>}
 
         {tab === 'users' && can('users') && <>
+          {user.remote ? <p className="card rise">Les comptes de connexion sont gérés dans Supabase Auth, puis associés à un rôle dans la table « profiles ». Cette interface ne crée pas de comptes mot de passe à distance.</p> :
           <form className="card grid rise" onSubmit={ev => { ev.preventDefault(); const f = Object.fromEntries(new FormData(ev.target));
             upd(n => { n.users.push({ id: uid(), ...f }); addActivity(n, user, 'Création', 'Utilisateur ' + f.login); }); ev.target.reset(); setToast('Utilisateur ajouté'); }}>
             <input name="nom" placeholder="Nom" required/><input name="login" placeholder="Identifiant" required/><input name="pass" placeholder="Mot de passe" required/>
-            <select name="role" aria-label="Rôle"><option value="caissier">caissier</option><option value="agent">agent</option><option value="admin">admin</option></select><button>Ajouter l'utilisateur</button></form>
+            <select name="role" aria-label="Rôle"><option value="caissier">caissier</option><option value="agent">agent</option><option value="admin">admin</option></select><button>Ajouter l'utilisateur</button></form>}
           {d.users.map(u => <div className="card colis rise" key={u.id}><div><b>{u.nom}</b> · {u.login} · {u.role}</div><div className="acts">
-            {u.id !== user.id && <button className="sec" onClick={() => { if (window.confirm('Supprimer cet utilisateur ?')) upd(n => { n.users = n.users.filter(x => x.id !== u.id); addActivity(n, user, 'Suppression', 'Utilisateur ' + u.login); }); }}>Supprimer</button>}</div></div>)}
-          <label className="card rise">Prix du CBM par défaut (FCFA)<input type="number" value={d.settings.prixCbm} onChange={e => upd(n => { n.settings.prixCbm = +e.target.value || 0; })} onBlur={() => logSettingChange('prix du CBM')}/></label>
-          <label className="card rise">Jours gratuits de magasinage<input type="number" min="0" value={d.settings.freeDays} onChange={e => upd(n => { n.settings.freeDays = +e.target.value || 0; })} onBlur={() => logSettingChange('jours gratuits de magasinage')}/></label>
-          <label className="card rise">Tarif par jour supplémentaire (FCFA)<input type="number" min="0" value={d.settings.storageRate} onChange={e => upd(n => { n.settings.storageRate = +e.target.value || 0; })} onBlur={() => logSettingChange('tarif de magasinage')}/></label>
+            {!user.remote && u.id !== user.id && <button className="sec" onClick={() => { if (window.confirm('Supprimer cet utilisateur ?')) upd(n => { n.users = n.users.filter(x => x.id !== u.id); addActivity(n, user, 'Suppression', 'Utilisateur ' + u.login); }); }}>Supprimer</button>}</div></div>)}
+          <label className="card rise">Prix du CBM par défaut (FCFA)<input type="number" value={d.settings.prixCbm} onChange={e => upd(n => { n.settings.prixCbm = +e.target.value || 0; n.settingsDirty = true; })} onBlur={() => logSettingChange('prix du CBM')}/></label>
+          <label className="card rise">Jours gratuits de magasinage<input type="number" min="0" value={d.settings.freeDays} onChange={e => upd(n => { n.settings.freeDays = +e.target.value || 0; n.settingsDirty = true; })} onBlur={() => logSettingChange('jours gratuits de magasinage')}/></label>
+          <label className="card rise">Tarif par jour supplémentaire (FCFA)<input type="number" min="0" value={d.settings.storageRate} onChange={e => upd(n => { n.settings.storageRate = +e.target.value || 0; n.settingsDirty = true; })} onBlur={() => logSettingChange('tarif de magasinage')}/></label>
           <label className="card rise">Modèle de message WhatsApp
-            <textarea rows="4" value={d.settings.whatsappTemplate} onChange={e => upd(n => { n.settings.whatsappTemplate = e.target.value; })} onBlur={() => logSettingChange('modèle WhatsApp')}/>
+            <textarea rows="4" value={d.settings.whatsappTemplate} onChange={e => upd(n => { n.settings.whatsappTemplate = e.target.value; n.settingsDirty = true; })} onBlur={() => logSettingChange('modèle WhatsApp')}/>
             <small>Variables : {'{nom}'}, {'{ref}'}, {'{reste}'}, {'{jours}'}</small></label>
           <label className="card rise">Logo (PNG, JPEG ou WebP, 1 Mo maximum)
             <input type="file" accept="image/png,image/jpeg,image/webp" onChange={uploadLogo}/>
