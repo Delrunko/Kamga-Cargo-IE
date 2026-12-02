@@ -1,9 +1,9 @@
 // Couche locale isolée, prête à devenir asynchrone lors du branchement Supabase.
-import { authRequest, restRequest, saveLocalSession, clearLocalSession, signIn, supabaseConfigured } from './supabase.js';
+import { authRequest, restRequest, saveLocalSession, clearLocalSession, signIn, signUp, supabaseConfigured } from './supabase.js';
 const KEY = 'kc_db_local';
 const LEGACY_KEYS = ['kc_db_v1'];
 const SESSION_KEY = 'kc_user';
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 const seed = () => ({
   schemaVersion: SCHEMA_VERSION,
@@ -35,7 +35,9 @@ function migrate(raw) {
       (Array.isArray(data.users) ? data.users : base.users),
     users: Array.isArray(data.users) ? data.users : base.users,
     clients: Array.isArray(data.clients) ? data.clients : [],
-    colis: Array.isArray(data.colis) ? data.colis : [],
+    colis: Array.isArray(data.colis) ? data.colis.map(c => ({
+      ...c, transport: ['maritime', 'aerien'].includes(c.transport) ? c.transport : ''
+    })) : [],
     docs: Array.isArray(data.docs) ? data.docs.map(d => ({ ...d, annule: !!d.annule })) : [],
     activity: Array.isArray(data.activity) ? data.activity : [],
     closures: Array.isArray(data.closures) ? data.closures : [],
@@ -84,6 +86,28 @@ export async function authenticate(login, password, localUsers) {
   const found = localUsers.find(user => user.login === login && user.pass === password);
   return found ? { id: found.id, nom: found.nom, role: found.role, remote: false } : null;
 }
+export async function registerRemoteUser(nom, email, password) {
+  return signUp(nom.trim(), email.trim().toLowerCase(), password);
+}
+export async function reviewRemoteRegistration(profileId, { approve, role }) {
+  if (!supabaseConfigured) throw new Error('La validation des inscriptions nécessite Supabase.');
+  if (approve && !['admin', 'secretaire', 'caissier', 'agent', 'agent_maritime', 'agent_aerien', 'magasinier'].includes(role)) throw new Error('Rôle invalide.');
+  const reviewer = loadSession();
+  if (!reviewer?.remote) throw new Error('Connectez-vous avec un compte Supabase autorisé.');
+  const [profile] = await restRequest('profiles', {
+    method: 'PATCH',
+    query: '?id=eq.' + encodeURIComponent(profileId) + '&status=eq.pending',
+    prefer: 'return=representation',
+    body: {
+      status: approve ? 'active' : 'rejected',
+      ...(approve ? { role } : {}),
+      reviewed_by: reviewer.id,
+      reviewed_at: new Date().toISOString()
+    }
+  });
+  if (!profile) throw new Error('Cette inscription a déjà été traitée ou vous n’avez pas les droits nécessaires.');
+  return profile;
+}
 export async function logout() {
   if (supabaseConfigured) {
     try { await authRequest('/auth/v1/logout', { method: 'POST' }); }
@@ -94,7 +118,7 @@ export async function logout() {
 export async function loadRemoteData(localData) {
   if (!supabaseConfigured) return localData;
   const [profiles, clients, parcels, docs, activity, closures, settings] = await Promise.all([
-    restRequest('profiles', { query: '?select=id,nom,email,role' }),
+    restRequest('profiles', { query: '?select=id,nom,email,role,status' }),
     restRequest('clients', { query: '?select=*' }),
     restRequest('colis', { query: '?select=*' }),
     restRequest('docs', { query: '?select=*,profiles!docs_par_fkey(nom)' }),
@@ -107,7 +131,7 @@ export async function loadRemoteData(localData) {
   return migrate({
     ...localData,
     localUsers: localData.localUsers,
-    users: profiles.map(profile => ({ id: profile.id, nom: profile.nom || profile.email, login: profile.email || '', role: profile.role, remote: true })),
+    users: profiles.map(profile => ({ id: profile.id, nom: profile.nom || profile.email, login: profile.email || '', role: profile.role, status: profile.status || 'active', remote: true })),
     clients: clients.map(c => ({ id: c.local_id || c.id, remoteId: c.id, nom: c.nom, tel: c.tel })),
     colis: parcels.map(c => {
       const client = clientById.get(c.client_id);
@@ -116,7 +140,7 @@ export async function loadRemoteData(localData) {
         clientId: client?.local_id || client?.id, nom: client?.nom || c.nom || '',
         tel: client?.tel || c.tel || '', cartons: c.cartons, cbm: Number(c.cbm),
         pu: c.prix_unitaire, forfait: c.forfait, montant: c.montant, arrivee: c.arrivee,
-        statut: c.statut, creeLe: c.created_at?.slice(0, 10), dateArrivee: c.date_arrivee,
+        statut: c.statut, transport: c.transport || '', creeLe: c.created_at?.slice(0, 10), dateArrivee: c.date_arrivee,
         dateRetrait: c.date_retrait, remiseMagasinage: c.remise_magasinage || 0,
         motifRemise: c.motif_remise || '', synced: true
       };
@@ -174,9 +198,10 @@ export async function syncAll(data, { syncSettings = true } = {}) {
     const clientByLocalId = new Map(data.clients.map(client => [client.id, remoteClientByTel.get(client.tel)]));
     const newParcels = data.colis.filter(parcel => !parcel.remoteId);
     const insertedParcels = newParcels.length ? await restRequest('colis', {
-      method: 'POST', prefer: 'return=representation',
-      body: newParcels.map(parcel => ({
-        local_id: parcel.id, ref: parcel.ref, client_id: clientByLocalId.get(parcel.clientId),
+      method: 'POST', query: '?on_conflict=local_id',
+      prefer: 'resolution=merge-duplicates,return=representation',
+      body: new      parcels.map(parcel => ({
+        local_id: parcel.id, ref: parcel.ref, client_id: clientByLocalId.get(parcel.clientId), transport: parcel.transport || null,
         nom: parcel.nom, tel: parcel.tel, cartons: parcel.cartons, cbm: parcel.cbm,
         prix_unitaire: parcel.pu, forfait: parcel.forfait, montant: parcel.montant,
         arrivee: parcel.arrivee || null, statut: parcel.statut, date_arrivee: parcel.dateArrivee || null,
@@ -192,7 +217,7 @@ export async function syncAll(data, { syncSettings = true } = {}) {
         method: 'PATCH', query: '?id=eq.' + encodeURIComponent(parcel.remoteId),
         prefer: 'return=minimal',
         body: {
-          ref: parcel.ref, client_id: clientByLocalId.get(parcel.clientId),
+          ref: parcel.ref, client_id: clientByLocalId.get(parcel.clientId), transport: parcel.transport || null,
           nom: parcel.nom, tel: parcel.tel, cartons: parcel.cartons, cbm: parcel.cbm,
           prix_unitaire: parcel.pu, forfait: parcel.forfait, montant: parcel.montant,
           arrivee: parcel.arrivee || null, statut: parcel.statut,

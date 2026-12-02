@@ -82,6 +82,8 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 
 /* ===== 9. Divers (connexion, suivi, erreurs, pied de page, message) ===== */
 .login{max-width:380px;margin:12vh auto}.login form{display:grid;gap:10px}
+.auth-switch{width:100%;margin:8px 0}
+.success-message{color:var(--g);font-size:13px}
 .stripe{height:8px;margin:-16px -16px 16px;border-radius:12px 12px 0 0;background:linear-gradient(90deg,var(--g) 60%,var(--y) 60% 80%,var(--r) 80%)}
 .tracking-page{max-width:680px;margin:6vh auto;padding:18px}
 .tracking-page header{display:flex;align-items:center;gap:14px}
@@ -339,6 +341,7 @@ button.sec:hover{border-color:#a9c7b1;background:#f6faf6;box-shadow:none}
 .login{border-color:#e4ebe5;border-radius:16px;box-shadow:0 18px 54px #18372a16}
 .login h2{color:#183a2c;font-size:24px;letter-spacing:-.6px}
 .login>p:not(.err){color:#758279;font-size:12px}
+.login .success-message{color:var(--g)}
 .login small{color:#849087;font-size:10px}
 .stripe{background:linear-gradient(90deg,#08765b 0 60%,#e9b65a 60% 80%,#d94d3f 80%)}
 .report-area{border-color:#e4ebe5;border-radius:14px;box-shadow:var(--sh)}

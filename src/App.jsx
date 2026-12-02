@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { load, save, uid, syncAll, addActivity, loadSession, saveSession, clearSession, authenticate, isSupabaseConfigured, loadRemoteData, nextRemoteNumber, logout } from './db.js';
+import { load, save, uid, syncAll, addActivity, loadSession, saveSession, clearSession, authenticate, registerRemoteUser, reviewRemoteRegistration, isSupabaseConfigured, loadRemoteData, nextRemoteNumber, logout } from './db.js';
 import { Recu, Devis, printDoc, fmt, dt } from './Docs.jsx';
 import { fx, reduce } from './fx.js';
 import { exportCsv } from './exports.js';
@@ -8,8 +8,18 @@ import { trackingUrl } from './qr.js';
 
 const PERM = {
   admin: ['dash', 'colis', 'devis', 'recu', 'users', 'caisse', 'journal', 'clients', 'reports'],
+  secretaire: ['dash', 'colis', 'devis', 'recu', 'users', 'caisse', 'journal', 'clients', 'reports'],
   caissier: ['colis', 'devis', 'recu', 'caisse', 'clients'],
-  agent: ['colis', 'devis', 'clients']
+  agent: ['colis', 'devis', 'clients'],
+  agent_maritime: ['colis', 'devis', 'clients'],
+  agent_aerien: ['colis', 'devis', 'clients'],
+  magasinier: ['colis', 'clients']
+};
+const TRANSPORTS = { maritime: 'Maritime', aerien: 'Aérien' };
+const ROLE_LABELS = {
+  admin: 'Administrateur', secretaire: 'Secrétaire', caissier: 'Caissier',
+  agent: 'Agent local', agent_maritime: 'Agent maritime', agent_aerien: 'Agent aérien',
+  magasinier: 'Magasinier'
 };
 const TITLES = { dash: 'Tableau de bord', colis: 'Colis', docs: 'Documents', users: 'Administration', caisse: 'Clôture de caisse', journal: 'Journal d’activité', clients: 'Clients', reports: 'Rapports' };
 const ICON = { dash: '▣', colis: '▤', docs: '▥', users: '⚙', caisse: '€', journal: '≡', clients: '♙', reports: '▥' };
@@ -36,26 +46,39 @@ function Footer() {
   return <footer className="app-footer">Réalisé par <a href="https://groupe-bigdatacenter.com/" target="_blank" rel="noopener noreferrer">BigDataCenter &amp; IA</a></footer>;
 }
 
-function Login({ users, onLogin, remote }) {
+function Login({ users, onLogin, onSignUp, remote }) {
   const [l, setL] = useState(''), [p, setP] = useState(''), [err, setErr] = useState('');
+  const [nom, setNom] = useState(''), [mode, setMode] = useState('login'), [notice, setNotice] = useState('');
   useEffect(() => { fx(g => { g.timeline().from('.login', { y: 50, opacity: 0, duration: .6, ease: 'power3.out' })
     .from('.login .stripe', { scaleX: 0, transformOrigin: 'left', duration: .5, ease: 'power2.out' }, '-=.2')
     .from('.login form > *', { y: 14, opacity: 0, stagger: .08, duration: .35, clearProps: 'all' }, '-=.2'); }); }, []);
   const go = async ev => {
     ev.preventDefault();
     try {
+      if (mode === 'signup') {
+        await onSignUp(nom, l, p);
+        setNotice('Demande envoyée. Votre compte sera accessible après validation par l’administrateur ou la secrétaire.');
+        setMode('login'); setP(''); setErr('');
+        return;
+      }
       const u = await onLogin(l, p);
       if (!u) throw new Error('Identifiant ou mot de passe incorrect.');
     } catch (error) {
+      setNotice('');
       setErr(error.message || 'Connexion impossible.');
       fx(g => g.fromTo('.login', { x: -10 }, { x: 0, duration: .5, ease: 'elastic.out(1,.3)' }));
     }
   };
-  return <div className="auth-shell"><div className="login card"><div className="stripe"/><h2>Kamga Cargo</h2><p>Connectez-vous pour ouvrir le facturier.</p>
-    <form onSubmit={go}><input aria-label={remote ? 'Adresse e-mail' : 'Identifiant'} placeholder={remote ? 'Adresse e-mail' : 'Identifiant'} type={remote ? 'email' : 'text'} value={l} onChange={x => setL(x.target.value)} required/>
-      <input aria-label="Mot de passe" type="password" placeholder="Mot de passe" value={p} onChange={x => setP(x.target.value)} required/>
-      <button>Se connecter</button></form><p className="err" role="alert">{err}</p>
-      {remote ? <small>Connexion sécurisée Supabase — identifiant : adresse e-mail.</small> : <small>Mode local de démonstration : admin/admin123 · caisse/caisse123 · agent/agent123</small>}</div><Footer/></div>;
+  return <div className="auth-shell"><div className="login card"><div className="stripe"/><h2>Kamga Cargo</h2><p>{mode === 'signup' ? 'Créez une demande de compte pour accéder au facturier.' : 'Connectez-vous pour ouvrir le facturier.'}</p>
+    <form onSubmit={go}>{mode === 'signup' && <input aria-label="Nom complet" placeholder="Nom complet" value={nom} onChange={x => setNom(x.target.value)} required/>}
+      <input aria-label={remote ? 'Adresse e-mail' : 'Identifiant'} placeholder={remote ? 'Adresse e-mail' : 'Identifiant'} type={remote ? 'email' : 'text'} value={l} onChange={x => setL(x.target.value)} required/>
+      <input aria-label="Mot de passe" type="password" placeholder="Mot de passe" value={p} onChange={x => setP(x.target.value)} minLength={mode === 'signup' ? 8 : undefined} required/>
+      <button>{mode === 'signup' ? 'Envoyer ma demande' : 'Se connecter'}</button></form>
+    <p className="err" role="alert">{err}</p>{notice && <p className="success-message" role="status">{notice}</p>}
+    {remote ? <><button className="sec auth-switch" type="button" onClick={() => { setMode(mode === 'login' ? 'signup' : 'login'); setErr(''); setNotice(''); }}>
+      {mode === 'signup' ? 'J’ai déjà un compte' : 'Créer une demande de compte'}</button>
+      <small>Les nouveaux comptes doivent être validés par l’administrateur ou la secrétaire.</small></> :
+      <small>Mode local de démonstration : admin/admin123 · caisse/caisse123 · agent/agent123</small>}</div><Footer/></div>;
 }
 
 function Panel({ children }) {
@@ -87,6 +110,7 @@ export default function App() {
   const [user, setUser] = useState(loadSession);
   const [tab, setTab] = useState('colis'), [view, setView] = useState(null), [ticket, setTicket] = useState(false);
   const [q, setQ] = useState(''), [open, setOpen] = useState(false), [toast, setToast] = useState('');
+  const [approvalRoles, setApprovalRoles] = useState({});
   const [lastId, setLastId] = useState(null), [editId, setEditId] = useState(null), [activityFilter, setActivityFilter] = useState('');
   const [closureDate, setClosureDate] = useState(today()), [counted, setCounted] = useState('');
   const [selectedClient, setSelectedClient] = useState(null), [filters, setFilters] = useState({ from: '', to: '', receipt: '', status: '', client: '', mode: '', cashier: '' });
@@ -157,14 +181,34 @@ export default function App() {
       setRemoteState('loading');
     }
     upd(n => addActivity(n, signedIn, 'Connexion', 'Session ouverte'));
-    saveSession(signedIn); setUser(signedIn); setTab(signedIn.role === 'admin' ? 'dash' : 'colis');
+    saveSession(signedIn); setUser(signedIn); setTab(['admin', 'secretaire'].includes(signedIn.role) ? 'dash' : 'colis');
     return signedIn;
-  }}/>;
+  }} onSignUp={registerRemoteUser}/>;
   if (user?.remote && remoteState === 'loading') return <main className="remote-loading" role="status" aria-live="polite">
     <div className="sync-spinner" aria-hidden="true"/><h1>Connexion à Supabase</h1>
     <p>Synchronisation des données locales et chargement de l’espace partagé…</p>
   </main>;
   const can = a => PERM[user.role].includes(a);
+  const parcelMode = user.role === 'agent_maritime' ? 'maritime' : user.role === 'agent_aerien' ? 'aerien' : '';
+  const canSeeParcel = parcel => !parcelMode || !parcel.transport || parcel.transport === parcelMode;
+  const canOperateParcel = parcel => !parcelMode || parcel.transport === parcelMode;
+  const canChangeParcel = parcel => user.role === 'magasinier' || (can('colis') && canOperateParcel(parcel));
+  const canEditParcel = parcel => user.role !== 'magasinier' && can('colis') && canSeeParcel(parcel)
+    && canOperateParcel(parcel) && !hasReceipt(parcel);
+  const reviewRegistration = async (profile, approve) => {
+    const role = approvalRoles[profile.id] || 'agent';
+    const action = approve ? 'Valider' : 'Refuser';
+    if (!window.confirm(action + ' la demande de compte de ' + profile.nom + ' ?')) return;
+    try {
+      await reviewRemoteRegistration(profile.id, { approve, role });
+      upd(n => {
+        const target = n.users.find(item => item.id === profile.id);
+        if (target) { target.status = approve ? 'active' : 'rejected'; if (approve) target.role = role; }
+        addActivity(n, user, approve ? 'Validation' : 'Refus', 'Compte ' + profile.login);
+      });
+      setToast(approve ? 'Compte activé' : 'Demande refusée');
+    } catch (error) { alert('Impossible de traiter cette demande : ' + error.message); }
+  };
   const synchronize = async () => {
     setRemoteState('loading');
     const result = await syncAll(d);
@@ -198,7 +242,7 @@ export default function App() {
       let c = n.clients.find(x => x.tel === f.tel);
       if (!c) { c = { id: uid(), nom: f.nom, tel: f.tel }; n.clients.push(c); }
       const cbm = +f.cbm || 0, pu = +f.pu || n.settings.prixCbm, forfait = +f.forfait || 0;
-      const values = { id, ref: f.ref, clientId: c.id, nom: c.nom, tel: c.tel, cartons: +f.cartons || 1, cbm, pu, forfait,
+      const values = { id, ref: f.ref, transport: parcelMode || f.transport || '', clientId: c.id, nom: c.nom, tel: c.tel, cartons: +f.cartons || 1, cbm, pu, forfait,
         montant: forfait || Math.round(cbm * pu), arrivee: f.arrivee, creeLe: editId ? n.colis.find(x => x.id === id)?.creeLe : today(),
         statut: editId ? (n.colis.find(x => x.id === id)?.statut || STAT[0]) : STAT[0], synced: false };
       if (editId) { Object.assign(n.colis.find(x => x.id === id), values); addActivity(n, user, 'Modification', 'Colis ' + f.ref); }
@@ -323,13 +367,15 @@ export default function App() {
     } catch (error) { setPrinterMessage(error.message + ' Repli : utilisez « Imprimer / Enregistrer en PDF ».'); }
   };
 
-  const tabs = ['dash', 'colis', 'docs', 'clients', 'caisse', 'reports', 'journal', 'users'].filter(k => k === 'docs' || can(k));
-  const list = d.colis.filter(c => (c.ref + c.nom + c.tel).toLowerCase().includes(q.toLowerCase())
+  const tabs = ['dash', 'colis', 'docs', 'clients', 'caisse', 'reports', 'journal', 'users']
+    .filter(k => k === 'docs' ? can('devis') || can('recu') : can(k));
+  const list = d.colis.filter(c => canSeeParcel(c) && (c.ref + c.nom + c.tel).toLowerCase().includes(q.toLowerCase())
     && (!filters.from || (c.creeLe || c.arrivee || '') >= filters.from)
     && (!filters.to || (c.creeLe || c.arrivee || '') <= filters.to)
     && (!filters.status || c.statut === filters.status)
     && (!filters.client || c.nom.toLowerCase().includes(filters.client.toLowerCase())));
-  const filteredDocs = d.docs.filter(x => can(x.type)
+  const visibleClients = d.clients.filter(c => !parcelMode || d.colis.some(p => canSeeParcel(p) && (p.clientId === c.id || p.tel === c.tel)));
+  const filteredDocs = d.docs.filter(x => can(x.type) && canSeeParcel(d.colis.find(c => c.id === x.colisId) || {})
     && (!filters.from || x.date >= filters.from) && (!filters.to || x.date <= filters.to)
     && (!filters.receipt || x.numero.toLowerCase().includes(filters.receipt.toLowerCase()))
     && (!filters.client || x.nom.toLowerCase().includes(filters.client.toLowerCase()))
@@ -353,7 +399,7 @@ export default function App() {
     return { date: key, label: date.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' }), amount: reportReceipts.filter(x => x.date === key).reduce((s, x) => s + x.avance, 0) };
   });
   const exportData = kind => {
-    const rows = kind === 'colis' ? d.colis.map(c => ({ reference: c.ref, client: c.nom, telephone: c.tel, cartons: c.cartons, cbm: c.cbm, montant: c.montant, statut: c.statut, date_creation: c.creeLe || '', date_arrivee: c.dateArrivee || '' }))
+    const rows = kind === 'colis' ? d.colis.map(c => ({ reference: c.ref, voie: TRANSPORTS[c.transport] || 'Non précisée', client: c.nom, telephone: c.tel, cartons: c.cartons, cbm: c.cbm, montant: c.montant, statut: c.statut, date_creation: c.creeLe || '', date_arrivee: c.dateArrivee || '' }))
       : kind === 'recus' ? d.docs.filter(x => x.type === 'recu').map(x => ({ numero: x.numero, date: x.date, client: x.nom, reference: x.ref, montant: x.avance, paiement: x.modePaiement || '', caissier: x.par, statut: x.annule ? 'Annulé' : 'Valide', motif_annulation: x.motifAnnulation || '' }))
         : kind === 'clotures' ? d.closures.map(x => ({ date: x.date, caissier: x.caissier, recus: x.recus, attendu: x.expected, compte: x.counted, ecart: x.variance, ...x.byMode }))
           : d.activity.map(x => ({ date_heure: x.date, utilisateur: x.utilisateur, action: x.action, element: x.element }));
@@ -372,7 +418,7 @@ export default function App() {
       <p className="nav-caption">ESPACE DE TRAVAIL</p>
       <nav className="side-nav" aria-label="Navigation principale">{tabs.map(k => <button key={k} className={tab === k ? 'on' : ''} aria-current={tab === k ? 'page' : undefined} onClick={() => setTab(k)}><span className="nav-icon">{ICON[k]}</span>{TITLES[k]}{k === 'colis' && pending > 0 && <span className="nav-count">{pending}</span>}</button>)}</nav>
       <div className="sidebar-status"><span className="status-light"/>Espace local sécurisé<small>{pending} élément(s) à synchroniser</small></div>
-      <div className="sidebar-user"><span className="avatar">{user.nom.slice(0, 1).toUpperCase()}</span><span>{user.nom}<small>{user.role}</small></span></div>
+      <div className="sidebar-user"><span className="avatar">{user.nom.slice(0, 1).toUpperCase()}</span><span>{user.nom}<small>{ROLE_LABELS[user.role] || user.role}</small></span></div>
     </aside>
     <div className="content"><div className="top"><div className="top-heading"><span className="top-kicker">KAMGA CARGO <i>/</i> OPÉRATIONS</span><h1>{TITLES[tab]}</h1></div>
       <div className="top-actions"><span className="today-label">{formattedToday}</span><span className={'remote-status '+remoteState}>{remoteState === 'connected' ? 'Supabase connecté' : remoteState === 'loading' ? 'Synchronisation…' : remoteState === 'error' ? 'Hors ligne / erreur' : 'Mode local'} · {pending} en attente</span>
@@ -424,13 +470,17 @@ export default function App() {
 
         {tab === 'colis' && <>
           <div className="tools rise"><input aria-label="Rechercher un colis" placeholder="Rechercher (référence, nom, téléphone)" value={q} onChange={e => setQ(e.target.value)}/>
-            {can('colis') && <button onClick={() => { setOpen(o => !o); setEditId(null); setSelectedClient(null); }}>{open ? 'Fermer' : '+ Nouveau colis'}</button>}</div>
+            {can('colis') && user.role !== 'magasinier' && <button onClick={() => { setOpen(o => !o); setEditId(null); setSelectedClient(null); }}>{open ? 'Fermer' : '+ Nouveau colis'}</button>}</div>
           <div className="filters rise"><label>Du<input aria-label="Date de début des colis" type="date" value={filters.from} onChange={e => setFilters({ ...filters, from: e.target.value })}/></label>
             <label>Au<input aria-label="Date de fin des colis" type="date" value={filters.to} onChange={e => setFilters({ ...filters, to: e.target.value })}/></label>
             <label>Statut<select value={filters.status} onChange={e => setFilters({ ...filters, status: e.target.value })}><option value="">Tous</option>{STAT.map(s => <option key={s}>{s}</option>)}</select></label>
             <label>Client<input placeholder="Nom du client" value={filters.client} onChange={e => setFilters({ ...filters, client: e.target.value })}/></label></div>
-          {open && <Panel><form className="card grid" key={editId || 'new'} onSubmit={ev => { ev.preventDefault(); addColis(Object.fromEntries(new FormData(ev.target))); }}>
+          {open && user.role !== 'magasinier' && <Panel><form className="card grid" key={editId || 'new'} onSubmit={ev => { ev.preventDefault(); addColis(Object.fromEntries(new FormData(ev.target))); }}>
             <input name="ref" placeholder="Référence (ex. K16)" required defaultValue={d.colis.find(x => x.id === editId)?.ref || ''}/>
+            {parcelMode ? <label>Voie<input value={TRANSPORTS[parcelMode]} readOnly/><input type="hidden" name="transport" value={parcelMode}/></label> :
+              <label>Voie de transport<select name="transport" required defaultValue={d.colis.find(x => x.id === editId)?.transport || ''}>
+                <option value="" disabled>Choisir la voie</option><option value="maritime">Maritime</option><option value="aerien">Aérien</option>
+              </select></label>}
             <input name="nom" placeholder="Nom du client" required defaultValue={d.colis.find(x => x.id === editId)?.nom || selectedClient?.nom || ''}/>
             <input name="tel" placeholder="Téléphone" required defaultValue={d.colis.find(x => x.id === editId)?.tel || selectedClient?.tel || ''}/>
             <input name="cartons" type="number" min="1" placeholder="Cartons" defaultValue={d.colis.find(x => x.id === editId)?.cartons || ''}/>
@@ -440,16 +490,16 @@ export default function App() {
             <input name="arrivee" type="date" aria-label="Arrivée probable" defaultValue={d.colis.find(x => x.id === editId)?.arrivee || ''}/>
             <button>{editId ? 'Enregistrer les modifications' : 'Enregistrer le colis'}</button>
           </form></Panel>}
-          {list.length === 0 && <p className="empty rise">Aucun colis. Utilisez « Nouveau colis » pour enregistrer le premier.</p>}
+          {list.length === 0 && <p className="empty rise">{user.role === 'magasinier' ? 'Aucun colis à traiter.' : 'Aucun colis. Utilisez « Nouveau colis » pour enregistrer le premier.'}</p>}
           {list.map(c => <div className={'card colis rise' + (c.id === lastId ? ' fresh' : '')} key={c.id}>
             <div><b>{c.ref}</b> · {c.nom} · {c.tel}<br/>{c.cartons} carton(s) · {c.cbm} CBM · <b>{fmt(c.montant)} FCFA</b>
               {frais(c) > 0 && <> · magasinage {fmt(frais(c))} FCFA</>} · reste {fmt(reste(c))} FCFA<br/>
-              <small>{c.statut}{c.dateArrivee ? ' · arrivé le ' + dt(c.dateArrivee) : ''}{frais(c) > 0 ? ' · ' + storageInfo(c, d.settings).days + ' jour(s) de stockage' : ''}</small></div>
-            <div className="acts"><select aria-label={'Statut ' + c.ref} value={c.statut} disabled={!can('colis')} onChange={e => changeStatus(c, e.target.value)}>{STAT.map(s => <option key={s}>{s}</option>)}</select>
-              {can('colis') && !hasReceipt(c) && <button className="sec" onClick={() => { setEditId(c.id); setOpen(true); window.scrollTo({ top: 0, behavior: 'smooth' }); }}>Modifier</button>}
+              <small>{TRANSPORTS[c.transport] || 'Voie non précisée'} · {c.statut}{c.dateArrivee ? ' · arrivé le ' + dt(c.dateArrivee) : ''}{frais(c) > 0 ? ' · ' + storageInfo(c, d.settings).days + ' jour(s) de stockage' : ''}</small></div>
+            <div className="acts"><select aria-label={'Statut ' + c.ref} value={c.statut} disabled={!canChangeParcel(c)} onChange={e => changeStatus(c, e.target.value)}>{STAT.map(s => <option key={s}>{s}</option>)}</select>
+              {canEditParcel(c) && <button className="sec" onClick={() => { setEditId(c.id); setOpen(true); window.scrollTo({ top: 0, behavior: 'smooth' }); }}>Modifier</button>}
               {user.role === 'admin' && c.statut === 'Arrivé' && frais(c) > 0 && <button className="sec" onClick={() => grantDiscount(c)}>Accorder une remise</button>}
               {can('recu') && c.statut === 'Arrivé' && <a className="button-link" href={whatsappLink(c)} target="_blank" rel="noopener noreferrer">WhatsApp</a>}
-              {can('devis') && <button className="sec" onClick={() => makeDoc(c, 'devis')}>Créer un devis</button>}
+              {can('devis') && canOperateParcel(c) && <button className="sec" onClick={() => makeDoc(c, 'devis')}>Créer un devis</button>}
               {can('recu') && reste(c) > 0 && <button onClick={() => makeDoc(c, 'recu')}>Encaisser (reçu)</button>}
             </div></div>)}
         </>}
@@ -474,7 +524,7 @@ export default function App() {
         {tab === 'caisse' && can('caisse') && <>
           <form className="card grid rise" onSubmit={createClosure}><label>Date à clôturer<input type="date" value={closureDate} onChange={e => setClosureDate(e.target.value)} required/></label>
             <label>Montant compté (FCFA)<input type="number" min="0" value={counted} onChange={e => setCounted(e.target.value)} required/></label><button>Clôturer ma caisse</button></form>
-          {d.closures.filter(x => user.role === 'admin' || x.caissierId === user.id).map(x => <div className={'card rise' + (printClosureId === x.id ? ' print-closure' : '')} key={x.id}>
+          {d.closures.filter(x => ['admin', 'secretaire'].includes(user.role) || x.caissierId === user.id).map(x => <div className={'card rise' + (printClosureId === x.id ? ' print-closure' : '')} key={x.id}>
             <h3>Caisse du {dt(x.date)} · {x.caissier}</h3><p>{x.recus} reçu(s) · attendu {fmt(x.expected)} FCFA · compté {fmt(x.counted)} FCFA · écart <b>{fmt(x.variance)} FCFA</b></p>
             <div className="payment-totals">{PAYMENTS.map(m => <span key={m}>{m} : {fmt(x.byMode?.[m] || 0)} FCFA</span>)}</div>
             <button className="sec no-print" onClick={() => { setPrintClosureId(x.id); setTimeout(() => window.print(), 50); }}>Imprimer la fiche</button></div>)}
@@ -483,20 +533,20 @@ export default function App() {
         {tab === 'clients' && can('clients') && <>
           <div className="tools rise"><input placeholder="Rechercher un client (nom ou téléphone)" aria-label="Rechercher un client" value={q} onChange={e => setQ(e.target.value)}/>
             {selectedClient && <button className="sec" onClick={() => setSelectedClient(null)}>Retour à la liste</button>}</div>
-          {!selectedClient && d.clients.filter(c => (c.nom + c.tel).toLowerCase().includes(q.toLowerCase())).map(c => {
-            const parcels = d.colis.filter(x => x.clientId === c.id || x.tel === c.tel);
+          {!selectedClient && visibleClients.filter(c => (c.nom + c.tel).toLowerCase().includes(q.toLowerCase())).map(c => {
+            const parcels = d.colis.filter(x => canSeeParcel(x) && (x.clientId === c.id || x.tel === c.tel));
             return <button key={c.id} className="card client-row rise" onClick={() => setSelectedClient(c)}><b>{c.nom}</b> · {c.tel} · {parcels.length} colis · dû {fmt(parcels.reduce((s, x) => s + reste(x), 0))} FCFA</button>;
           })}
           {selectedClient && <section className="card rise"><h2>{selectedClient.nom}</h2><p>{selectedClient.tel}</p>
-            {can('colis') && <button onClick={() => { setTab('colis'); setEditId(null); setOpen(true); }}>Nouveau colis</button>}
+            {can('colis') && user.role !== 'magasinier' && <button onClick={() => { setTab('colis'); setEditId(null); setOpen(true); }}>Nouveau colis</button>}
             <h3>Colis et paiements</h3>
-            {d.colis.filter(x => x.clientId === selectedClient.id || x.tel === selectedClient.tel).map(c => <div className="history-item" key={c.id}>
+            {d.colis.filter(x => canSeeParcel(x) && (x.clientId === selectedClient.id || x.tel === selectedClient.tel)).map(c => <div className="history-item" key={c.id}>
               <b>{c.ref}</b> · {c.statut} · reste {fmt(reste(c))} FCFA
               {d.docs.filter(x => x.type === 'recu' && x.colisId === c.id).map(x => <p key={x.id}>{dt(x.date)} · reçu {x.numero} · {fmt(x.avance)} FCFA · {x.modePaiement}{x.annule ? ' · ANNULÉ' : ''}</p>)}
             </div>)}
-            <strong>Total dû : {fmt(d.colis.filter(x => x.clientId === selectedClient.id || x.tel === selectedClient.tel).reduce((s, x) => s + reste(x), 0))} FCFA</strong>
+            <strong>Total dû : {fmt(d.colis.filter(x => canSeeParcel(x) && (x.clientId === selectedClient.id || x.tel === selectedClient.tel)).reduce((s, x) => s + reste(x), 0))} FCFA</strong>
           </section>}
-          {!selectedClient && d.clients.length === 0 && <p className="empty rise">Aucun client enregistré.</p>}
+          {!selectedClient && visibleClients.length === 0 && <p className="empty rise">Aucun client enregistré.</p>}
         </>}
 
         {tab === 'reports' && can('reports') && <section className="report-area rise">
@@ -523,22 +573,36 @@ export default function App() {
         </>}
 
         {tab === 'users' && can('users') && <>
-          {user.remote ? <p className="card rise">Les comptes de connexion sont gérés dans Supabase Auth, puis associés à un rôle dans la table « profiles ». Cette interface ne crée pas de comptes mot de passe à distance.</p> :
+          {user.remote ? <>
+            <p className="card rise">Les demandes d’inscription apparaissent ici. Choisissez un rôle puis validez ou refusez chaque compte.</p>
+            {d.users.filter(u => u.status === 'pending').map(u => <div className="card colis rise" key={u.id}>
+              <div><b>{u.nom}</b> · {u.login} · En attente de validation</div>
+              <div className="acts"><select aria-label={'Rôle pour ' + u.nom} value={approvalRoles[u.id] || 'agent'} onChange={e => setApprovalRoles(prev => ({ ...prev, [u.id]: e.target.value }))}>
+                <option value="agent">Agent local</option><option value="agent_maritime">Agent maritime</option><option value="agent_aerien">Agent aérien</option>
+                <option value="caissier">Caissier</option><option value="magasinier">Magasinier</option>
+                {user.role === 'admin' && <><option value="secretaire">Secrétaire</option><option value="admin">Administrateur</option></>}
+              </select><button onClick={() => reviewRegistration(u, true)}>Valider</button><button className="danger" onClick={() => reviewRegistration(u, false)}>Refuser</button></div></div>)}
+            {d.users.filter(u => u.status === 'pending').length === 0 && <p className="empty rise">Aucune demande en attente.</p>}
+          </> :
           <form className="card grid rise" onSubmit={ev => { ev.preventDefault(); const f = Object.fromEntries(new FormData(ev.target));
             upd(n => { n.users.push({ id: uid(), ...f }); addActivity(n, user, 'Création', 'Utilisateur ' + f.login); }); ev.target.reset(); setToast('Utilisateur ajouté'); }}>
             <input name="nom" placeholder="Nom" required/><input name="login" placeholder="Identifiant" required/><input name="pass" placeholder="Mot de passe" required/>
-            <select name="role" aria-label="Rôle"><option value="caissier">caissier</option><option value="agent">agent</option><option value="admin">admin</option></select><button>Ajouter l'utilisateur</button></form>}
-          {d.users.map(u => <div className="card colis rise" key={u.id}><div><b>{u.nom}</b> · {u.login} · {u.role}</div><div className="acts">
+            <select name="role" aria-label="Rôle"><option value="caissier">Caissier</option><option value="agent">Agent local</option>
+              <option value="agent_maritime">Agent maritime</option><option value="agent_aerien">Agent aérien</option><option value="magasinier">Magasinier</option>
+              <option value="secretaire">Secrétaire</option><option value="admin">Administrateur</option></select><button>Ajouter l'utilisateur</button></form>}
+          {d.users.map(u => <div className="card colis rise" key={u.id}><div><b>{u.nom}</b> · {u.login} · {ROLE_LABELS[u.role] || u.role}{u.status && u.status !== 'active' ? ' · ' + (u.status === 'pending' ? 'en attente' : 'refusé') : ''}</div><div className="acts">
             {!user.remote && u.id !== user.id && <button className="sec" onClick={() => { if (window.confirm('Supprimer cet utilisateur ?')) upd(n => { n.users = n.users.filter(x => x.id !== u.id); addActivity(n, user, 'Suppression', 'Utilisateur ' + u.login); }); }}>Supprimer</button>}</div></div>)}
-          <label className="card rise">Prix du CBM par défaut (FCFA)<input type="number" value={d.settings.prixCbm} onChange={e => upd(n => { n.settings.prixCbm = +e.target.value || 0; n.settingsDirty = true; })} onBlur={() => logSettingChange('prix du CBM')}/></label>
-          <label className="card rise">Jours gratuits de magasinage<input type="number" min="0" value={d.settings.freeDays} onChange={e => upd(n => { n.settings.freeDays = +e.target.value || 0; n.settingsDirty = true; })} onBlur={() => logSettingChange('jours gratuits de magasinage')}/></label>
-          <label className="card rise">Tarif par jour supplémentaire (FCFA)<input type="number" min="0" value={d.settings.storageRate} onChange={e => upd(n => { n.settings.storageRate = +e.target.value || 0; n.settingsDirty = true; })} onBlur={() => logSettingChange('tarif de magasinage')}/></label>
-          <label className="card rise">Modèle de message WhatsApp
+          {user.role === 'admin' && <>
+            <label className="card rise">Prix du CBM par défaut (FCFA)<input type="number" value={d.settings.prixCbm} onChange={e => upd(n => { n.settings.prixCbm = +e.target.value || 0; n.settingsDirty = true; })} onBlur={() => logSettingChange('prix du CBM')}/></label>
+            <label className="card rise">Jours gratuits de magasinage<input type="number" min="0" value={d.settings.freeDays} onChange={e => upd(n => { n.settings.freeDays = +e.target.value || 0; n.settingsDirty = true; })} onBlur={() => logSettingChange('jours gratuits de magasinage')}/></label>
+            <label className="card rise">Tarif par jour supplémentaire (FCFA)<input type="number" min="0" value={d.settings.storageRate} onChange={e => upd(n => { n.settings.storageRate = +e.target.value || 0; n.settingsDirty = true; })} onBlur={() => logSettingChange('tarif de magasinage')}/></label>
+            <label className="card rise">Modèle de message WhatsApp
             <textarea rows="4" value={d.settings.whatsappTemplate} onChange={e => upd(n => { n.settings.whatsappTemplate = e.target.value; n.settingsDirty = true; })} onBlur={() => logSettingChange('modèle WhatsApp')}/>
-            <small>Variables : {'{nom}'}, {'{ref}'}, {'{reste}'}, {'{jours}'}</small></label>
-          <label className="card rise">Logo (PNG, JPEG ou WebP, 1 Mo maximum)
+              <small>Variables : {'{nom}'}, {'{ref}'}, {'{reste}'}, {'{jours}'}</small></label>
+            <label className="card rise">Logo (PNG, JPEG ou WebP, 1 Mo maximum)
             <input type="file" accept="image/png,image/jpeg,image/webp" onChange={uploadLogo}/>
-            {d.settings.logo && <img className="settings-logo" src={d.settings.logo} alt="Aperçu du logo"/>}</label>
+              {d.settings.logo && <img className="settings-logo" src={d.settings.logo} alt="Aperçu du logo"/>}</label>
+          </>}
         </>}
       </main><Footer/>
     </div>

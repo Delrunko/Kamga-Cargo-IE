@@ -18,6 +18,7 @@ export const supabaseConfigured = Boolean(url && anonKey && !supabaseConfigurati
 
 let session = null;
 const SESSION_KEY = 'kc_user';
+const REQUEST_TIMEOUT_MS = 15000;
 const parseResponse = async response => {
   const body = await response.text();
   let data;
@@ -28,6 +29,21 @@ const parseResponse = async response => {
   }
   return data;
 };
+async function request(endpoint, options) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const response = await fetch(endpoint, { ...options, signal: controller.signal });
+    return await parseResponse(response);
+  } catch (error) {
+    if (error.name === 'AbortError') {
+      throw new Error('Supabase ne répond pas après 15 secondes. Vérifiez la connexion puis réessayez.');
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 
 function persistSession(value) {
   session = value;
@@ -45,12 +61,11 @@ function readSession() {
 async function refreshSession() {
   const current = readSession();
   if (!current?.refresh_token) throw new Error('Session Supabase expirée. Reconnectez-vous.');
-  const response = await fetch(url + '/auth/v1/token?grant_type=refresh_token', {
+  const refreshed = await request(url + '/auth/v1/token?grant_type=refresh_token', {
     method: 'POST',
     headers: { apikey: anonKey, 'Content-Type': 'application/json' },
     body: JSON.stringify({ refresh_token: current.refresh_token })
   });
-  const refreshed = await parseResponse(response);
   persistSession({
     ...current,
     access_token: refreshed.access_token,
@@ -70,18 +85,16 @@ async function accessToken() {
 export async function authRequest(path, { method = 'GET', body } = {}) {
   if (!supabaseConfigured) throw new Error(supabaseConfigurationError || 'Supabase n’est pas configuré. Copiez .env.example vers .env.local et renseignez l’URL et la clé anon.');
   const headers = { apikey: anonKey, 'Content-Type': 'application/json' };
-  if (path !== '/auth/v1/token?grant_type=password') headers.Authorization = 'Bearer ' + await accessToken();
-  const response = await fetch(url + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
-  return parseResponse(response);
+  if (!['/auth/v1/token?grant_type=password', '/auth/v1/signup'].includes(path)) headers.Authorization = 'Bearer ' + await accessToken();
+  return request(url + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
 }
 
 export async function restRequest(table, { method = 'GET', query = '', body, prefer = '' } = {}) {
   const headers = { apikey: anonKey, Authorization: 'Bearer ' + await accessToken(), 'Content-Type': 'application/json' };
   if (prefer) headers.Prefer = prefer;
-  const response = await fetch(url + '/rest/v1/' + table + query, {
+  return request(url + '/rest/v1/' + table + query, {
     method, headers, body: body === undefined ? undefined : JSON.stringify(body)
   });
-  return parseResponse(response);
 }
 
 export async function signIn(email, password) {
@@ -92,12 +105,26 @@ export async function signIn(email, password) {
     refresh_token: result.refresh_token,
     expires_at: Date.now() + result.expires_in * 1000
   });
-  const [profile] = await restRequest('profiles', { query: '?select=id,nom,email,role&id=eq.' + encodeURIComponent(result.user.id) });
+  const [profile] = await restRequest('profiles', { query: '?select=id,nom,email,role,status&id=eq.' + encodeURIComponent(result.user.id) });
   if (!profile) {
     await signOut();
-    throw new Error('Aucun profil Kamga Cargo associé à ce compte. Demandez à l’administrateur de créer le profil dans Supabase.');
+    throw new Error('Aucun profil Kamga Cargo associé à ce compte. Demandez à l’administrateur de vérifier votre inscription.');
+  }
+  if (profile.status !== 'active') {
+    await signOut();
+    throw new Error(profile.status === 'rejected'
+      ? 'Votre demande de compte a été refusée. Contactez l’administrateur.'
+      : 'Votre compte est en attente de validation par l’administrateur ou la secrétaire.');
   }
   return { id: profile.id, nom: profile.nom || result.user.email, role: profile.role, email: result.user.email, remote: true, access_token: result.access_token, refresh_token: result.refresh_token, expires_at: Date.now() + result.expires_in * 1000 };
+}
+
+export async function signUp(nom, email, password) {
+  if (!supabaseConfigured) throw new Error('L’inscription nécessite une connexion Supabase.');
+  return authRequest('/auth/v1/signup', {
+    method: 'POST',
+    body: { email, password, data: { nom } }
+  });
 }
 
 export async function signOut() {
