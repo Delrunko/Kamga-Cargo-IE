@@ -1,5 +1,5 @@
 // Couche locale isolée, prête à devenir asynchrone lors du branchement Supabase.
-import { authRequest, restRequest, saveLocalSession, clearLocalSession, signIn, signUp, supabaseConfigured } from './supabase.js';
+import { authRequest, restRequest, saveLocalSession, clearLocalSession, signIn, signUp, supabaseConfigured, supabaseConfigurationError } from './supabase.js';
 const KEY = 'kc_db_local';
 const LEGACY_KEYS = ['kc_db_v1'];
 const SESSION_KEY = 'kc_user';
@@ -81,6 +81,7 @@ export const addActivity = (data, user, action, item) => {
   });
 };
 export const isSupabaseConfigured = () => supabaseConfigured;
+export const getSupabaseConfigurationError = () => supabaseConfigurationError;
 export async function authenticate(login, password, localUsers) {
   if (supabaseConfigured) return signIn(login, password);
   const found = localUsers.find(user => user.login === login && user.pass === password);
@@ -107,6 +108,16 @@ export async function reviewRemoteRegistration(profileId, { approve, role }) {
   });
   if (!profile) throw new Error('Cette inscription a déjà été traitée ou vous n’avez pas les droits nécessaires.');
   return profile;
+}
+export async function loadPendingRegistrations() {
+  if (!supabaseConfigured) return [];
+  const profiles = await restRequest('profiles', {
+    query: '?select=id,nom,email,role,status&status=eq.pending&order=nom.asc'
+  });
+  return profiles.map(profile => ({
+    id: profile.id, nom: profile.nom || profile.email, login: profile.email || '',
+    role: profile.role, status: profile.status, remote: true
+  }));
 }
 export async function logout() {
   if (supabaseConfigured) {
@@ -187,20 +198,22 @@ export async function nextRemoteNumber(type) {
 export async function syncAll(data, { syncSettings = true } = {}) {
   if (!supabaseConfigured) return { ok: false, msg: 'Supabase non configuré. Les données restent enregistrées localement.' };
   try {
-    const newClients = data.clients.filter(client => !client.remoteId);
-    if (newClients.length) await restRequest('clients', {
-      method: 'POST', query: '?on_conflict=tel',
-      prefer: 'resolution=ignore-duplicates,return=minimal',
-      body: newClients.map(client => ({ local_id: client.id, nom: client.nom, tel: client.tel }))
-    });
-    const clients = data.clients.length ? await restRequest('clients', { query: '?select=id,local_id,tel' }) : [];
-    const remoteClientByTel = new Map(clients.map(client => [client.tel, client.id]));
-    const clientByLocalId = new Map(data.clients.map(client => [client.id, remoteClientByTel.get(client.tel)]));
+    const clientByLocalId = new Map(data.clients.filter(client => client.remoteId).map(client => [client.id, client.remoteId]));
+    for (const client of data.clients.filter(item => !item.remoteId)) {
+      const remoteId = await restRequest('rpc/resolve_client_id', {
+        method: 'POST',
+        body: { p_local_id: client.id, p_nom: client.nom, p_tel: client.tel }
+      });
+      if (typeof remoteId !== 'string' || !remoteId) {
+        throw new Error('Supabase n’a pas pu associer le client « ' + client.nom + ' » à son identifiant distant.');
+      }
+      clientByLocalId.set(client.id, remoteId);
+    }
     const newParcels = data.colis.filter(parcel => !parcel.remoteId);
     const insertedParcels = newParcels.length ? await restRequest('colis', {
       method: 'POST', query: '?on_conflict=local_id',
       prefer: 'resolution=merge-duplicates,return=representation',
-      body: new      parcels.map(parcel => ({
+      body: newParcels.map(parcel => ({
         local_id: parcel.id, ref: parcel.ref, client_id: clientByLocalId.get(parcel.clientId), transport: parcel.transport || null,
         nom: parcel.nom, tel: parcel.tel, cartons: parcel.cartons, cbm: parcel.cbm,
         prix_unitaire: parcel.pu, forfait: parcel.forfait, montant: parcel.montant,
@@ -242,7 +255,10 @@ export async function syncAll(data, { syncSettings = true } = {}) {
         motif_remise: doc.motifRemise || '', total_du: doc.totalDu ?? doc.montant,
         reste: doc.reste ?? Math.max(0, (doc.totalDu ?? doc.montant) - doc.avance),
         annule: !!doc.annule, motif_annulation: doc.motifAnnulation || null,
-        annule_le: doc.annuleLe || null, annule_par: doc.annulePar || null,
+        annule_le: doc.annuleLe || null,
+        annule_par: doc.annuleParId ||
+          data.users.find(u => u.remote && u.nom === doc.annulePar)?.id ||
+          (sessionUser?.nom === doc.annulePar ? currentProfileId : null),
         cartons: doc.cartons, cbm: doc.cbm, prix_unitaire: doc.pu, forfait: doc.forfait,
         ref: doc.ref, nom: doc.nom, tel: doc.tel
       }))

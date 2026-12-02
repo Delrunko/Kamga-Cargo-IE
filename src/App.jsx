@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { load, save, uid, syncAll, addActivity, loadSession, saveSession, clearSession, authenticate, registerRemoteUser, reviewRemoteRegistration, isSupabaseConfigured, loadRemoteData, nextRemoteNumber, logout } from './db.js';
+import { load, save, uid, syncAll, addActivity, loadSession, saveSession, clearSession, authenticate, registerRemoteUser, reviewRemoteRegistration, loadPendingRegistrations, isSupabaseConfigured, getSupabaseConfigurationError, loadRemoteData, nextRemoteNumber, logout } from './db.js';
 import { Recu, Devis, printDoc, fmt, dt } from './Docs.jsx';
 import { fx, reduce } from './fx.js';
 import { exportCsv } from './exports.js';
@@ -26,6 +26,12 @@ const ICON = { dash: '▣', colis: '▤', docs: '▥', users: '⚙', caisse: '�
 const today = () => {
   const d = new Date();
   return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+};
+const isIsoDate = value => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value || '')) return false;
+  const [year, month, day] = value.split('-').map(Number);
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  return parsed.getUTCFullYear() === year && parsed.getUTCMonth() === month - 1 && parsed.getUTCDate() === day;
 };
 const STAT = ['En transit', 'Arrivé', 'Retiré'];
 const PAYMENTS = ['Espèces', 'Orange Money', 'MTN MoMo', 'Virement'];
@@ -111,6 +117,8 @@ export default function App() {
   const [tab, setTab] = useState('colis'), [view, setView] = useState(null), [ticket, setTicket] = useState(false);
   const [q, setQ] = useState(''), [open, setOpen] = useState(false), [toast, setToast] = useState('');
   const [approvalRoles, setApprovalRoles] = useState({});
+  const [pendingRegistrations, setPendingRegistrations] = useState([]);
+  const [registrationError, setRegistrationError] = useState('');
   const [lastId, setLastId] = useState(null), [editId, setEditId] = useState(null), [activityFilter, setActivityFilter] = useState('');
   const [closureDate, setClosureDate] = useState(today()), [counted, setCounted] = useState('');
   const [selectedClient, setSelectedClient] = useState(null), [filters, setFilters] = useState({ from: '', to: '', receipt: '', status: '', client: '', mode: '', cashier: '' });
@@ -134,7 +142,11 @@ export default function App() {
         const result = await syncAll(d);
         if (!result.ok) throw new Error(result.msg);
         const remoteData = await loadRemoteData(d);
-        if (active) { setD(remoteData); setRemoteState('connected'); }
+        if (active) {
+          setD(remoteData);
+          setPendingRegistrations(remoteData.users.filter(profile => profile.status === 'pending'));
+          setRemoteState('connected');
+        }
       } catch (error) {
         console.error('Chargement ou synchronisation Supabase impossible.', error);
         if (active) { setRemoteState('error'); setToast('Connexion active; les données locales restent conservées. Synchronisez à nouveau : ' + error.message); }
@@ -143,6 +155,38 @@ export default function App() {
     return () => { active = false; };
   }, [user?.id]);
   const upd = f => setD(prev => { const next = structuredClone(prev); f(next); return next; });
+  useEffect(() => {
+    if (!user?.remote || !['admin', 'secretaire'].includes(user.role)) {
+      setPendingRegistrations([]);
+      return;
+    }
+    let active = true;
+    const refreshRequests = async () => {
+      if (document.visibilityState === 'hidden') return;
+      try {
+        const pending = await loadPendingRegistrations();
+        if (active) {
+          setRegistrationError('');
+          setPendingRegistrations(pending);
+          setD(prev => ({
+            ...prev,
+            users: [...prev.users.filter(profile => profile.status !== 'pending'), ...pending]
+          }));
+        }
+      } catch (error) {
+        console.error('Actualisation des demandes de compte impossible.', error);
+        if (active) setRegistrationError(error.message || 'Impossible de charger les demandes de compte.');
+      }
+    };
+    refreshRequests();
+    const timer = setInterval(refreshRequests, 15000);
+    document.addEventListener('visibilitychange', refreshRequests);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', refreshRequests);
+    };
+  }, [user?.id, user?.role]);
 
   useEffect(() => {
     if (!user || !mainRef.current) return;
@@ -168,6 +212,11 @@ export default function App() {
         {shipment.dateArrivee && <p>Arrivé le {dt(shipment.dateArrivee)}</p>}</section> : <p className="card">Aucun colis trouvé pour cette référence.</p>}
       <a href="#">Retour à l’application</a></div>;
   }
+  const supabaseConfigError = getSupabaseConfigurationError();
+  if (supabaseConfigError) return <main className="storage-error" role="alert">
+    <h1>Configuration Supabase incorrecte</h1><p>{supabaseConfigError}</p>
+    <p>Les données ne seront pas envoyées vers Supabase tant que la configuration du site ne sera pas corrigée.</p>
+  </main>;
   if (!user || (isSupabaseConfigured() && !user.remote)) return <Login users={d.users} remote={isSupabaseConfigured()} onLogin={async (login, password) => {
     const signedIn = await authenticate(login, password, d.localUsers || d.users);
     if (!signedIn) return null;
@@ -201,6 +250,7 @@ export default function App() {
     if (!window.confirm(action + ' la demande de compte de ' + profile.nom + ' ?')) return;
     try {
       await reviewRemoteRegistration(profile.id, { approve, role });
+      setPendingRegistrations(prev => prev.filter(item => item.id !== profile.id));
       upd(n => {
         const target = n.users.find(item => item.id === profile.id);
         if (target) { target.status = approve ? 'active' : 'rejected'; if (approve) target.role = role; }
@@ -220,7 +270,9 @@ export default function App() {
     if (user.remote) {
       try {
         const remoteData = await loadRemoteData(d);
-        setD(remoteData); setRemoteState('connected');
+        setD(remoteData);
+        setPendingRegistrations(remoteData.users.filter(profile => profile.status === 'pending'));
+        setRemoteState('connected');
       } catch (error) {
         setRemoteState('error'); alert('Synchronisation effectuée, mais rechargement Supabase impossible : ' + error.message);
       }
@@ -256,8 +308,8 @@ export default function App() {
     if (type === 'recu') {
       const resteColis = reste(c);
       const value = window.prompt('Montant encaissé (FCFA) — reste à payer : ' + fmt(resteColis), String(resteColis));
-      const a = Number.parseInt(value, 10);
-      if (!value || !Number.isFinite(a) || a <= 0 || a > resteColis) { if (value !== null) alert('Montant invalide.'); return; }
+      const a = value && /^\d+$/.test(value) ? Number(value) : NaN;
+      if (!Number.isSafeInteger(a) || a <= 0 || a > resteColis) { if (value !== null) alert('Montant invalide. Saisissez un montant entier en FCFA, sans texte ni décimales.'); return; }
       modePaiement = window.prompt('Mode de paiement : ' + PAYMENTS.join(', '), PAYMENTS[0]) || '';
       if (!PAYMENTS.includes(modePaiement)) { alert('Mode de paiement invalide.'); return; }
       if (d.closures.some(x => x.date === today() && x.caissierId === user.id)) { alert('Votre caisse est clôturée pour aujourd’hui : aucun reçu ne peut être créé.'); return; }
@@ -289,7 +341,8 @@ export default function App() {
     if (!reason || !reason.trim()) { alert('Le motif est obligatoire.'); return; }
     upd(n => {
       const target = n.docs.find(x => x.id === doc.id);
-      target.annule = true; target.annuleSynced = false; target.motifAnnulation = reason.trim(); target.annuleLe = new Date().toISOString(); target.annulePar = user.nom;
+      target.annule = true; target.annuleSynced = false; target.motifAnnulation = reason.trim(); target.annuleLe = new Date().toISOString();
+      target.annulePar = user.nom; target.annuleParId = user.remote ? user.id : null;
       addActivity(n, user, 'Annulation', (doc.type === 'recu' ? 'Reçu ' : 'Devis ') + doc.numero + ' — ' + reason.trim());
     });
     if (view?.id === doc.id) setView({ ...doc, annule: true, motifAnnulation: reason.trim() });
@@ -300,7 +353,8 @@ export default function App() {
     let dateArrivee = c.dateArrivee;
     if (status === 'Arrivé' && c.statut !== 'Arrivé') {
       dateArrivee = window.prompt('Date réelle d’arrivée (AAAA-MM-JJ) :', today());
-      if (!dateArrivee || !/^\d{4}-\d{2}-\d{2}$/.test(dateArrivee)) { alert('Date d’arrivée invalide.'); return; }
+      if (!isIsoDate(dateArrivee)) { alert('Date d’arrivée invalide. Saisissez une date réelle au format AAAA-MM-JJ.'); return; }
+      if (dateArrivee > today()) { alert('La date réelle d’arrivée ne peut pas être dans le futur.'); return; }
     }
     upd(n => { const x = n.colis.find(y => y.id === c.id); x.statut = status; x.dateArrivee = dateArrivee;
       x.dateRetrait = status === 'Retiré' && c.statut !== 'Retiré' ? today() : status !== 'Retiré' ? '' : x.dateRetrait; x.synced = false;
@@ -317,8 +371,9 @@ export default function App() {
     return 'https://wa.me/' + phone + '?text=' + encodeURIComponent(message);
   };
   const grantDiscount = c => {
-    const amount = Number(window.prompt('Montant de la remise de magasinage (FCFA) :', String(frais(c))));
-    if (!Number.isFinite(amount) || amount <= 0 || amount > c.montant + frais(c) - paye(c)) { alert('Montant de remise invalide.'); return; }
+    const remainingFee = Math.max(0, frais(c) - remise(c));
+    const amount = Number(window.prompt('Montant de la remise de magasinage (FCFA) — maximum : ' + fmt(remainingFee), String(remainingFee)));
+    if (!Number.isSafeInteger(amount) || amount <= 0 || amount > remainingFee) { alert('Montant de remise invalide. Il ne peut pas dépasser les frais de magasinage restants.'); return; }
     const reason = window.prompt('Motif obligatoire de la remise :');
     if (!reason || !reason.trim()) { alert('Le motif est obligatoire.'); return; }
     if (!window.confirm('Accorder une remise de ' + fmt(amount) + ' FCFA ?')) return;
@@ -328,6 +383,7 @@ export default function App() {
 
   const createClosure = ev => {
     ev.preventDefault();
+    if (closureDate > today()) { alert('La caisse ne peut pas être clôturée pour une date future.'); return; }
     if (!window.confirm('Clôturer définitivement la caisse de ' + user.nom + ' pour le ' + dt(closureDate) + ' ?')) return;
     if (d.closures.some(x => x.date === closureDate && x.caissierId === user.id)) { alert('Cette journée est déjà clôturée.'); return; }
     const dayReceipts = d.docs.filter(x => x.type === 'recu' && !x.annule && x.date === closureDate && (x.parId ? x.parId === user.id : x.par === user.nom));
@@ -445,6 +501,16 @@ export default function App() {
           <div className="section-heading rise"><div><p className="eyebrow">VUE D’ENSEMBLE</p><h2>Les chiffres clés</h2></div><span className="overview-date">{formattedToday}</span></div>
           <div className="kpis"><Kpi v={jour} l="Encaissé aujourd’hui"/><Kpi v={total} l="Total encaissé"/>
             <Kpi v={creances} l="Créances à recouvrer"/><Kpi v={d.colis.length} unit="" l="Colis enregistrés"/></div>
+          {can('users') && pendingRegistrations.length > 0 && <section className="card rise" role="status">
+            <h2>{pendingRegistrations.length} demande(s) de compte en attente</h2>
+            <p>{pendingRegistrations.slice(0, 3).map(profile => profile.nom).join(' · ')}
+              {pendingRegistrations.length > 3 ? ' · …' : ''}</p>
+            <button onClick={() => setTab('users')}>Voir et traiter les demandes</button>
+            <small>Actualisation automatique toutes les 15 secondes.</small>
+          </section>}
+          {can('users') && registrationError && <p className="card err" role="alert">
+            Actualisation des demandes impossible : {registrationError}. Vérifiez que les migrations d’inscription et de rôles sont exécutées dans Supabase.
+          </p>}
           <div className="dash-grid">
             <section className="dash-panel recent-panel rise"><div className="panel-heading"><div><p className="eyebrow">SUIVI EN TEMPS RÉEL</p><h2>Dernières expéditions</h2></div>
               <button className="text-action" onClick={() => setTab('colis')}>Tout voir <span>↗</span></button></div>
@@ -497,7 +563,7 @@ export default function App() {
               <small>{TRANSPORTS[c.transport] || 'Voie non précisée'} · {c.statut}{c.dateArrivee ? ' · arrivé le ' + dt(c.dateArrivee) : ''}{frais(c) > 0 ? ' · ' + storageInfo(c, d.settings).days + ' jour(s) de stockage' : ''}</small></div>
             <div className="acts"><select aria-label={'Statut ' + c.ref} value={c.statut} disabled={!canChangeParcel(c)} onChange={e => changeStatus(c, e.target.value)}>{STAT.map(s => <option key={s}>{s}</option>)}</select>
               {canEditParcel(c) && <button className="sec" onClick={() => { setEditId(c.id); setOpen(true); window.scrollTo({ top: 0, behavior: 'smooth' }); }}>Modifier</button>}
-              {user.role === 'admin' && c.statut === 'Arrivé' && frais(c) > 0 && <button className="sec" onClick={() => grantDiscount(c)}>Accorder une remise</button>}
+              {user.role === 'admin' && c.statut === 'Arrivé' && frais(c) > remise(c) && <button className="sec" onClick={() => grantDiscount(c)}>Accorder une remise</button>}
               {can('recu') && c.statut === 'Arrivé' && <a className="button-link" href={whatsappLink(c)} target="_blank" rel="noopener noreferrer">WhatsApp</a>}
               {can('devis') && canOperateParcel(c) && <button className="sec" onClick={() => makeDoc(c, 'devis')}>Créer un devis</button>}
               {can('recu') && reste(c) > 0 && <button onClick={() => makeDoc(c, 'recu')}>Encaisser (reçu)</button>}
@@ -575,14 +641,15 @@ export default function App() {
         {tab === 'users' && can('users') && <>
           {user.remote ? <>
             <p className="card rise">Les demandes d’inscription apparaissent ici. Choisissez un rôle puis validez ou refusez chaque compte.</p>
-            {d.users.filter(u => u.status === 'pending').map(u => <div className="card colis rise" key={u.id}>
+            {registrationError && <p className="card err" role="alert">Impossible d’actualiser les demandes : {registrationError}</p>}
+            {pendingRegistrations.map(u => <div className="card colis rise" key={u.id}>
               <div><b>{u.nom}</b> · {u.login} · En attente de validation</div>
               <div className="acts"><select aria-label={'Rôle pour ' + u.nom} value={approvalRoles[u.id] || 'agent'} onChange={e => setApprovalRoles(prev => ({ ...prev, [u.id]: e.target.value }))}>
                 <option value="agent">Agent local</option><option value="agent_maritime">Agent maritime</option><option value="agent_aerien">Agent aérien</option>
                 <option value="caissier">Caissier</option><option value="magasinier">Magasinier</option>
                 {user.role === 'admin' && <><option value="secretaire">Secrétaire</option><option value="admin">Administrateur</option></>}
               </select><button onClick={() => reviewRegistration(u, true)}>Valider</button><button className="danger" onClick={() => reviewRegistration(u, false)}>Refuser</button></div></div>)}
-            {d.users.filter(u => u.status === 'pending').length === 0 && <p className="empty rise">Aucune demande en attente.</p>}
+            {pendingRegistrations.length === 0 && <p className="empty rise">Aucune demande en attente.</p>}
           </> :
           <form className="card grid rise" onSubmit={ev => { ev.preventDefault(); const f = Object.fromEntries(new FormData(ev.target));
             upd(n => { n.users.push({ id: uid(), ...f }); addActivity(n, user, 'Création', 'Utilisateur ' + f.login); }); ev.target.reset(); setToast('Utilisateur ajouté'); }}>

@@ -22,7 +22,7 @@ Comptes de démo : admin/admin123 · caisse/caisse123 · agent/agent123
 
 ## À faire ensuite (connexion à la base)
 1. Créer un projet Supabase. Dans **Project Settings → API**, copier l’URL du projet et sa clé `anon`/publishable dans un fichier `.env.local` (copie de `.env.example`), puis redémarrer Vite. Activer les inscriptions e-mail et régler **Authentication → URL Configuration → Site URL** sur l’adresse du site. Ne jamais utiliser la clé `service_role` côté navigateur.
-2. Dans **SQL Editor**, exécuter dans l’ordre `supabase/schema.sql`, `supabase/migrations/20261201_remote_operations.sql`, `supabase/migrations/20261201_signup_approval.sql`, puis `supabase/migrations/20261201_operational_roles.sql`. Les deux dernières migrations ajoutent l’inscription avec validation, les rôles opérationnels et la séparation maritime/aérien.
+2. Dans **SQL Editor**, exécuter dans l’ordre `supabase/schema.sql`, `supabase/migrations/20261201_remote_operations.sql`, `supabase/migrations/20261201_signup_approval.sql`, `supabase/migrations/20261201_operational_roles.sql`, puis `supabase/migrations/20261202_integrity_guards.sql`. Ces migrations ajoutent l’inscription avec validation, les rôles opérationnels, les séparations de filière et les protections serveur des reçus/clôtures.
 3. Créer le premier compte admin dans **Authentication → Users**, puis associer son profil dans SQL Editor, en remplaçant les valeurs :
    ```sql
    insert into public.profiles (id, email, nom, role)
