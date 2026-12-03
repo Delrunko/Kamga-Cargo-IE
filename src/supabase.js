@@ -1,87 +1,82 @@
 const url = import.meta.env.VITE_SUPABASE_URL?.trim().replace(/\/$/, '');
 const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY?.trim();
 
-export const supabaseConfigurationError = (() => {
+const GENERIC_ERROR = "Une erreur est survenue. Réessayez ou contactez l'administrateur.";
+const NETWORK_ERROR = 'Connexion impossible. Vérifiez votre connexion internet.';
+const AUTHORIZATION_ERROR = "Vous n'avez pas l'autorisation d'effectuer cette action.";
+const configurationDetails = (() => {
   if (!url && !anonKey) {
     return import.meta.env.PROD
-      ? 'Supabase n’est pas configuré dans cette version publiée. Définissez VITE_SUPABASE_URL et VITE_SUPABASE_ANON_KEY dans l’environnement de build, puis redéployez.'
+      ? 'Adresse du service et clé publique absentes de la configuration de production.'
       : '';
   }
-  if (!url || !anonKey) return 'Configuration Supabase incomplète : renseignez VITE_SUPABASE_URL et VITE_SUPABASE_ANON_KEY.';
+  if (!url || !anonKey) return 'Configuration de connexion incomplète.';
   try {
     const endpoint = new URL(url);
     if (endpoint.protocol !== 'https:' && !(endpoint.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(endpoint.hostname))) {
-      return 'L’URL Supabase doit utiliser HTTPS (sauf pour un serveur local de développement).';
+      return 'L’adresse du service distant doit utiliser HTTPS.';
     }
   } catch {
-    return 'VITE_SUPABASE_URL n’est pas une URL valide.';
+    return 'L’adresse du service distant n’est pas valide.';
   }
   return '';
 })();
+if (configurationDetails) console.error('Configuration du service distant incorrecte.', configurationDetails);
+export const supabaseConfigurationError = configurationDetails ? GENERIC_ERROR : '';
 export const supabaseConfigured = Boolean(url && anonKey && !supabaseConfigurationError);
 
 let session = null;
 let refreshInFlight = null;
 const SESSION_KEY = 'kc_user';
 const REQUEST_TIMEOUT_MS = 15000;
-const supabaseErrorMessage = (status, data) => {
+const userError = (userMessage, technicalMessage, metadata = {}) =>
+  Object.assign(new Error(userMessage), { userMessage, technicalMessage, ...metadata });
+
+export function getFriendlyErrorMessage(error) {
+  if (error?.userMessage) return error.userMessage;
+  const status = Number(error?.status || 0);
+  const diagnostic = String(error?.technicalMessage || error?.message || error || '').toLowerCase();
+  const code = String(error?.code || '').toLowerCase();
+  if (status === 429 || diagnostic.includes('over_email_send_rate_limit') || diagnostic.includes('email rate limit') || diagnostic.includes('rate limit exceeded')) {
+    return 'Trop de tentatives. Réessayez dans quelques minutes.';
+  }
+  if (code.includes('email_not_confirmed') || diagnostic.includes('email not confirmed')) {
+    return "Votre compte n'est pas encore activé. Contactez l'administrateur.";
+  }
+  if (code.includes('invalid_credentials') || diagnostic.includes('invalid login credentials') || diagnostic.includes('identifiant ou mot de passe incorrect') || diagnostic.includes('e-mail ou mot de passe incorrect')) {
+    return 'E-mail ou mot de passe incorrect.';
+  }
+  if (status === 401 || status === 403 || code.includes('42501') || diagnostic.includes('rls') || diagnostic.includes('row-level security') || diagnostic.includes('permission denied') || diagnostic.includes('not allowed')) {
+    return AUTHORIZATION_ERROR;
+  }
+  if (error?.name === 'AbortError' || /network|failed to fetch|timeout|timed out/i.test(diagnostic) || error instanceof TypeError && /fetch|network/i.test(error.message)) {
+    return NETWORK_ERROR;
+  }
+  return GENERIC_ERROR;
+}
+
+export function getTechnicalErrorMessage(error) {
+  if (typeof error === 'string') return error;
+  return error?.technicalMessage || error?.message || String(error || '');
+}
+
+const supabaseError = (status, data) => {
   const raw = String(data?.message || data?.msg || data?.error_description || data?.error || data || '').trim();
   const code = String(data?.code || data?.error_code || '').trim();
-  const diagnostic = (code + ' ' + raw).toLowerCase();
-  let message = '';
-  if (diagnostic.includes('email not confirmed')) {
-    message = 'Adresse e-mail non confirmée. Ouvrez le lien reçu par e-mail ou demandez à l’administrateur de confirmer ce compte dans Supabase > Authentication > Users.';
-  } else if (diagnostic.includes('invalid login credentials') || diagnostic.includes('invalid_credentials')) {
-    message = 'Adresse e-mail ou mot de passe incorrect.';
-  } else if (diagnostic.includes('user already registered') || diagnostic.includes('already been registered')) {
-    message = 'Cette adresse e-mail possède déjà un compte. Connectez-vous ou utilisez la récupération du mot de passe.';
-  } else if (diagnostic.includes('signup is disabled') || diagnostic.includes('signups not allowed')) {
-    message = 'Les inscriptions sont désactivées dans Supabase. Activez les nouvelles inscriptions dans Authentication > Settings.';
-  } else if (diagnostic.includes('invalid api key') || diagnostic.includes('no api key found')) {
-    message = 'La clé publique Supabase est absente ou invalide. Vérifiez VITE_SUPABASE_ANON_KEY dans la configuration de déploiement.';
-  } else if (diagnostic.includes('project not found') || diagnostic.includes('invalid project')) {
-    message = 'Le projet Supabase est introuvable. Vérifiez VITE_SUPABASE_URL et le projet ciblé.';
-  } else if (diagnostic.includes('password should be at least') || diagnostic.includes('password must be at least')) {
-    message = 'Le mot de passe est trop court. Choisissez un mot de passe plus long.';
-  } else if (diagnostic.includes('email rate limit') || diagnostic.includes('rate limit exceeded')) {
-    message = 'Trop de tentatives ou d’e-mails demandés. Patientez quelques minutes avant de réessayer.';
-  } else if (diagnostic.includes('email address') && diagnostic.includes('invalid')) {
-    message = 'L’adresse e-mail n’est pas valide.';
-  } else if (diagnostic.includes('invalid refresh token') || diagnostic.includes('refresh_token_not_found') || diagnostic.includes('jwt expired') || diagnostic.includes('invalid jwt')) {
-    message = 'Votre session Supabase a expiré. Déconnectez-vous puis reconnectez-vous.';
-  } else if (diagnostic.includes('cashier_day_closed')) {
-    message = 'Cette caisse est déjà clôturée pour cette date. Aucun reçu antidaté ne peut être ajouté.';
-  } else if (diagnostic.includes('closure_totals_stale')) {
-    message = 'Les reçus ont changé pendant la clôture. Actualisez les données puis recommencez le comptage.';
-  } else if (diagnostic.includes('parcel_locked_after_receipt')) {
-    message = 'Ce colis ne peut plus être modifié car un reçu existe déjà. Seuls son statut et ses dates de traitement restent modifiables.';
-  } else if (diagnostic.includes('pgrst204') || diagnostic.includes('column') && diagnostic.includes('not found')) {
-    message = 'Une colonne Supabase manque. Vérifiez que toutes les migrations SQL ont été exécutées.';
-  } else if (diagnostic.includes('pgrst205') || diagnostic.includes('schema cache') || diagnostic.includes('does not exist')) {
-    message = 'Une table ou une fonction Supabase manque. Exécutez les migrations SQL dans l’ordre, puis actualisez le schéma API.';
-  } else if (diagnostic.includes('pgrst202') || diagnostic.includes('function') && diagnostic.includes('not found')) {
-    message = 'La fonction Supabase demandée est absente. Exécutez les migrations de numérotation et rechargez le schéma API.';
-  } else if (diagnostic.includes('42501') || diagnostic.includes('row-level security') || diagnostic.includes('permission denied') || diagnostic.includes('not allowed')) {
-    message = 'Supabase a refusé cette action. Vérifiez le rôle actif du compte et les politiques de sécurité RLS.';
-  } else if (diagnostic.includes('23505') || diagnostic.includes('duplicate key') || diagnostic.includes('already exists')) {
-    message = 'Cette valeur existe déjà dans Supabase. Vérifiez le numéro de document, la référence ou le téléphone.';
-  } else if (diagnostic.includes('23503') || diagnostic.includes('foreign key')) {
-    message = 'Une donnée liée est introuvable dans Supabase. Synchronisez d’abord le client ou le colis associé.';
-  } else if (diagnostic.includes('23514') || diagnostic.includes('check constraint')) {
-    message = 'Une valeur n’est pas acceptée par le schéma Supabase. Vérifiez la version des migrations et les données saisies.';
-  } else if (diagnostic.includes('pgrst100')) {
-    message = 'La requête envoyée à Supabase n’est pas valide. Actualisez l’application; si le problème persiste, signalez-le à l’administrateur.';
-  }
-  if (message) return 'Supabase : ' + message + (status ? ' (HTTP ' + status + ').' : '');
-  const detail = raw ? ' Détail reçu : ' + raw.slice(0, 240) : '';
-  return 'Supabase : une erreur inattendue est survenue' + (status ? ' (HTTP ' + status + ')' : '') + '.' + detail;
+  const error = userError(
+    getFriendlyErrorMessage({ status, code, technicalMessage: raw }),
+    ['status=' + status, code && 'code=' + code, raw].filter(Boolean).join(' — '),
+    { status, code }
+  );
+  console.error('Erreur renvoyée par le service distant.', { status, code, message: raw });
+  return error;
 };
 const parseResponse = async response => {
   const body = await response.text();
   let data;
   try { data = body ? JSON.parse(body) : null; } catch { data = body; }
   if (!response.ok) {
-    throw new Error(supabaseErrorMessage(response.status, data || response.statusText));
+    throw supabaseError(response.status, data || response.statusText);
   }
   return data;
 };
@@ -93,10 +88,12 @@ async function request(endpoint, options) {
     return await parseResponse(response);
   } catch (error) {
     if (error.name === 'AbortError') {
-      throw new Error('Supabase ne répond pas après 15 secondes. Vérifiez la connexion puis réessayez.');
+      console.error('La requête distante a dépassé le délai maximal.', error);
+      throw userError(NETWORK_ERROR, 'Délai maximal de requête dépassé.', { name: error.name });
     }
     if (error instanceof TypeError && /fetch|network/i.test(error.message)) {
-      throw new Error('Supabase est injoignable. Vérifiez votre connexion Internet et l’URL du projet.');
+      console.error('La requête distante a échoué au niveau réseau.', error);
+      throw userError(NETWORK_ERROR, error.message, { name: error.name });
     }
     throw error;
   } finally {
@@ -121,7 +118,7 @@ async function refreshSession() {
   if (refreshInFlight) return refreshInFlight;
   refreshInFlight = (async () => {
     const current = readSession();
-    if (!current?.refresh_token) throw new Error('Session Supabase expirée. Reconnectez-vous.');
+    if (!current?.refresh_token) throw userError(GENERIC_ERROR, 'Jeton de renouvellement absent.');
     const refreshed = await request(url + '/auth/v1/token?grant_type=refresh_token', {
       method: 'POST',
       headers: { apikey: anonKey, 'Content-Type': 'application/json' },
@@ -144,13 +141,13 @@ async function refreshSession() {
 
 async function accessToken() {
   let current = readSession();
-  if (!current?.access_token) throw new Error('Connectez-vous à Supabase.');
+  if (!current?.access_token) throw userError(GENERIC_ERROR, 'Jeton de session absent.');
   if (current.expires_at && current.expires_at < Date.now() + 30000) current = await refreshSession();
   return current.access_token;
 }
 
 export async function authRequest(path, { method = 'GET', body } = {}) {
-  if (!supabaseConfigured) throw new Error(supabaseConfigurationError || 'Supabase n’est pas configuré. Copiez .env.example vers .env.local et renseignez l’URL et la clé anon.');
+  if (!supabaseConfigured) throw userError(GENERIC_ERROR, configurationDetails || 'Configuration du service distant absente.');
   const headers = { apikey: anonKey, 'Content-Type': 'application/json' };
   if (!['/auth/v1/token?grant_type=password', '/auth/v1/signup'].includes(path)) headers.Authorization = 'Bearer ' + await accessToken();
   return request(url + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -174,20 +171,25 @@ export async function signIn(email, password) {
   });
   const [profile] = await restRequest('profiles', { query: '?select=id,nom,email,role,status&id=eq.' + encodeURIComponent(result.user.id) });
   if (!profile) {
-    await signOut();
-    throw new Error('Aucun profil Kamga Cargo associé à ce compte. Demandez à l’administrateur de vérifier votre inscription.');
+    try { await signOut(); } catch (error) { console.error('Nettoyage de session après connexion refusée impossible.', error); }
+    throw userError(GENERIC_ERROR, 'Aucun profil associé à ce compte.');
+  }
+  if (profile.status === 'pending' || profile.status === 'rejected') {
+    const message = profile.status === 'rejected'
+      ? "Votre demande de compte n'a pas été acceptée. Contactez l'administrateur."
+      : "Votre demande est en attente de validation par l'administrateur.";
+    try { await signOut(); } catch (error) { console.error('Nettoyage de session après connexion refusée impossible.', error); }
+    throw userError(message, 'Compte non actif : status=' + String(profile.status));
   }
   if (profile.status !== 'active') {
-    await signOut();
-    throw new Error(profile.status === 'rejected'
-      ? 'Votre demande de compte a été refusée. Contactez l’administrateur.'
-      : 'Votre compte est en attente de validation par l’administrateur ou la secrétaire.');
+    try { await signOut(); } catch (error) { console.error('Nettoyage de session après connexion refusée impossible.', error); }
+    throw userError(GENERIC_ERROR, 'Statut de compte non reconnu.');
   }
   return { id: profile.id, nom: profile.nom || result.user.email, role: profile.role, email: result.user.email, remote: true, access_token: result.access_token, refresh_token: result.refresh_token, expires_at: Date.now() + result.expires_in * 1000 };
 }
 
 export async function signUp(nom, email, password) {
-  if (!supabaseConfigured) throw new Error('L’inscription nécessite une connexion Supabase.');
+  if (!supabaseConfigured) throw userError(GENERIC_ERROR, configurationDetails || 'Configuration du service distant absente.');
   return authRequest('/auth/v1/signup', {
     method: 'POST',
     body: { email, password, data: { nom } }

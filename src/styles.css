@@ -430,3 +430,81 @@ button.sec:hover{border-color:#a9c7b1;background:#f6faf6;box-shadow:none}
   .sync-spinner{animation:none}
   .hero-route{stroke-dashoffset:0!important}
 }
+
+/* Conteneurs et journal des étapes */
+.container-tools{align-items:end}
+.container-tools label{display:grid;flex:1 1 220px;gap:4px;color:var(--mute);font-size:12px;font-weight:650}
+.container-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:12px}
+.container-card{display:flex;flex-direction:column;align-items:stretch;gap:12px;min-height:176px;margin:0;padding:17px;text-align:left;color:var(--ink)}
+.container-card-heading{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.container-card-heading>b{overflow-wrap:anywhere;color:#173c2c;font-size:17px}
+.container-mode{color:#698075;font-size:11px;font-weight:750;text-transform:uppercase;letter-spacing:.5px}
+.container-status{display:inline-flex;align-items:center;gap:7px;flex-shrink:0;padding:6px 9px;border-radius:20px;background:#fff3dd;color:#7a5a21;font-size:11px;font-weight:750}
+.container-status i{width:7px;height:7px;border-radius:50%;background:currentColor}
+.container-status.status-en_route{background:#e8f0fb;color:#3e6095}
+.container-status.status-arrive{background:#e8f5eb;color:#287a45}
+.container-status.status-decharge{background:#eef0f4;color:#536273}
+.container-dates{display:grid;gap:5px;color:#65756b;font-size:11px}
+.container-metrics{display:flex;flex-wrap:wrap;gap:7px;margin-top:auto}
+.container-metrics>span{padding:6px 8px;border-radius:8px;background:#f3f7f3;color:#607066;font-size:10px}
+.container-metrics b{color:#254e38;font-size:11px}
+.container-pending{align-self:flex-start;padding:5px 8px;border-radius:7px;background:#fff4d8;color:#805c16;font-size:10px;font-weight:750}
+.container-form{grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr))}
+.container-notes-field{grid-column:1/-1}
+.container-form-error{grid-column:1/-1;margin:0;color:var(--r);font-size:12px}
+.container-detail-tools{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}
+.container-detail{padding:20px}
+.container-detail-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:15px}
+.container-detail-heading h2{margin:0;color:#173c2c;font-size:22px;overflow-wrap:anywhere}
+.container-detail-heading .eyebrow{margin-bottom:5px}
+.container-detail-notes{margin:15px 0 0;padding:12px;border-radius:9px;background:#f4f7f4;color:#506459;font-size:13px;white-space:pre-wrap}
+.container-status-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}
+.container-parcels-section .panel-heading{align-items:center}
+.available-parcels{margin:0 0 14px;padding:14px;border:1px solid #e3ebe3;border-radius:11px;background:#f8faf8}
+.available-parcels h3{margin:0 0 8px;color:#365243;font-size:13px}
+.available-parcels>p{margin:6px 0 0;color:#78877e;font-size:12px}
+.available-parcel{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 0;border-top:1px solid #e8eee8}
+.available-parcel>span{display:grid;gap:2px;min-width:0;color:#31473a;font-size:12px}
+.available-parcel small{color:#829087;font-size:10px}
+.container-parcel-list{display:grid}
+.container-parcel{padding:15px 0;border-top:1px solid #e9eee9}
+.container-parcel-heading{display:flex;justify-content:space-between;gap:10px;margin-bottom:12px}
+.container-parcel-heading>div{display:flex;flex-wrap:wrap;gap:8px;color:#506257;font-size:13px}
+.container-parcel-heading b{color:#173c2c}
+.container-parcel-heading>small{color:#76867c;font-size:11px}
+.container-parcel-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr));gap:10px;align-items:end;margin-bottom:10px}
+.container-parcel-form label{display:grid;gap:4px;color:#607066;font-size:11px;font-weight:700}
+.container-parcel-form button{min-height:40px}
+.parcel-container-readonly{margin:0 0 10px;color:#66766d;font-size:12px}
+.parcel-journal{margin-top:11px;padding-top:10px;border-top:1px solid #edf1ed}
+.parcel-journal summary{width:fit-content;color:#386b4c;font-size:11px;font-weight:750;cursor:pointer}
+.parcel-journal summary:focus-visible{outline:3px solid var(--y);outline-offset:3px}
+.event-timeline{position:relative;display:grid;gap:0;margin:13px 0;padding:0;list-style:none}
+.event-timeline::before{position:absolute;top:7px;bottom:8px;left:5px;width:1px;background:#dce7dc;content:""}
+.event-timeline li{position:relative;display:grid;grid-template-columns:12px minmax(0,1fr);gap:10px;padding:0 0 13px}
+.event-timeline li:last-child{padding-bottom:0}
+.event-marker{z-index:1;width:11px;height:11px;margin-top:3px;border:2px solid #fff;border-radius:50%;background:#76a984;box-shadow:0 0 0 1px #76a984}
+.event-depart .event-marker{background:#6587b7;box-shadow:0 0 0 1px #6587b7}
+.event-arrivee .event-marker{background:#2d9255;box-shadow:0 0 0 1px #2d9255}
+.event-decharge .event-marker{background:#667789;box-shadow:0 0 0 1px #667789}
+.event-note .event-marker{background:#d39a34;box-shadow:0 0 0 1px #d39a34}
+.event-timeline li>div{display:grid;gap:3px;color:#385042;font-size:11px}
+.event-timeline li p{margin:0;color:#53645a;white-space:pre-wrap;overflow-wrap:anywhere}
+.event-timeline li small{color:#849188;font-size:10px}
+.timeline-empty{margin:12px 0;color:#839087;font-size:11px}
+.journal-note{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:end;margin-top:10px}
+.journal-note label{grid-column:1/-1;color:#607066;font-size:11px;font-weight:700}
+.journal-note textarea{min-height:54px}
+.journal-note button{min-height:54px}
+.container-events{padding:18px}
+@media(max-width:760px){
+  .container-card{min-height:0;padding:15px}
+  .container-detail{padding:15px}
+  .container-detail-heading{align-items:flex-start}
+  .container-status-actions{display:grid;grid-template-columns:1fr}
+  .container-status-actions button{width:100%}
+  .container-parcel-heading{display:grid}
+  .journal-note{grid-template-columns:1fr}
+  .journal-note label{grid-column:auto}
+  .journal-note button{min-height:44px}
+}

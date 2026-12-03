@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { load, save, uid, syncAll, addActivity, loadSession, saveSession, clearSession, authenticate, registerRemoteUser, reviewRemoteRegistration, loadPendingRegistrations, isSupabaseConfigured, getSupabaseConfigurationError, loadRemoteData, nextRemoteNumber, logout } from './db.js';
+import { getFriendlyErrorMessage, getTechnicalErrorMessage } from './supabase.js';
 import { Recu, Devis, printDoc, fmt, dt } from './Docs.jsx';
 import { fx, reduce } from './fx.js';
 import { exportCsv } from './exports.js';
@@ -7,22 +8,30 @@ import { bluetoothAvailable, connectPrinter, printReceiptBluetooth, bytesAsHex }
 import { trackingUrl } from './qr.js';
 
 const PERM = {
-  admin: ['dash', 'colis', 'devis', 'recu', 'users', 'caisse', 'journal', 'clients', 'reports'],
-  secretaire: ['dash', 'colis', 'devis', 'recu', 'users', 'caisse', 'journal', 'clients', 'reports'],
+  admin: ['dash', 'colis', 'devis', 'recu', 'users', 'caisse', 'journal', 'clients', 'reports', 'conteneurs'],
+  secretaire: ['dash', 'colis', 'devis', 'recu', 'users', 'caisse', 'journal', 'clients', 'reports', 'conteneurs'],
   caissier: ['colis', 'devis', 'recu', 'caisse', 'clients'],
   agent: ['colis', 'devis', 'clients'],
-  agent_maritime: ['colis', 'devis', 'clients'],
-  agent_aerien: ['colis', 'devis', 'clients'],
-  magasinier: ['colis', 'clients']
+  agent_maritime: ['colis', 'devis', 'clients', 'conteneurs'],
+  agent_aerien: ['colis', 'devis', 'clients', 'conteneurs'],
+  magasinier: ['colis', 'clients', 'conteneurs']
 };
 const TRANSPORTS = { maritime: 'Maritime', aerien: 'Aérien' };
+const CONTAINER_STATUSES = [
+  { value: 'chargement', label: 'Chargement' },
+  { value: 'en_route', label: 'En route' },
+  { value: 'arrive', label: 'Arrivé' },
+  { value: 'decharge', label: 'Déchargé' }
+];
+const EVENT_LABELS = { affecte: 'Affecté', depart: 'Parti', arrivee: 'Arrivé', decharge: 'Déchargé', statut: 'Statut modifié', note: 'Note' };
+const MEASURE = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 });
 const ROLE_LABELS = {
   admin: 'Administrateur', secretaire: 'Secrétaire', caissier: 'Caissier',
   agent: 'Agent local', agent_maritime: 'Agent maritime', agent_aerien: 'Agent aérien',
   magasinier: 'Magasinier'
 };
-const TITLES = { dash: 'Tableau de bord', colis: 'Colis', docs: 'Documents', users: 'Administration', caisse: 'Clôture de caisse', journal: 'Journal d’activité', clients: 'Clients', reports: 'Rapports' };
-const ICON = { dash: '▣', colis: '▤', docs: '▥', users: '⚙', caisse: '€', journal: '≡', clients: '♙', reports: '▥' };
+const TITLES = { dash: 'Tableau de bord', colis: 'Colis', docs: 'Documents', users: 'Administration', caisse: 'Clôture de caisse', journal: 'Journal d’activité', clients: 'Clients', reports: 'Rapports', conteneurs: 'Conteneurs' };
+const ICON = { dash: '▣', colis: '▤', docs: '▥', users: '⚙', caisse: '€', journal: '≡', clients: '♙', reports: '▥', conteneurs: '▦' };
 const today = () => {
   const d = new Date();
   return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
@@ -70,8 +79,9 @@ function Login({ users, onLogin, onSignUp, remote }) {
       const u = await onLogin(l, p);
       if (!u) throw new Error('Identifiant ou mot de passe incorrect.');
     } catch (error) {
+      console.error('Échec de connexion ou de demande de compte.', error);
       setNotice('');
-      setErr(error.message || 'Connexion impossible.');
+      setErr(getFriendlyErrorMessage(error));
       fx(g => g.fromTo('.login', { x: -10 }, { x: 0, duration: .5, ease: 'elastic.out(1,.3)' }));
     }
   };
@@ -83,6 +93,7 @@ function Login({ users, onLogin, onSignUp, remote }) {
     <p className="err" role="alert">{err}</p>{notice && <p className="success-message" role="status">{notice}</p>}
     {remote ? <><button className="sec auth-switch" type="button" onClick={() => { setMode(mode === 'login' ? 'signup' : 'login'); setErr(''); setNotice(''); }}>
       {mode === 'signup' ? 'J’ai déjà un compte' : 'Créer une demande de compte'}</button>
+      <small>Connectez-vous avec votre adresse e-mail.</small>
       <small>Les nouveaux comptes doivent être validés par l’administrateur ou la secrétaire.</small></> :
       <small>Mode local de démonstration : admin/admin123 · caisse/caisse123 · agent/agent123</small>}</div><Footer/></div>;
 }
@@ -111,6 +122,41 @@ function Toast({ m, done }) {
   return m ? <div ref={r} className="toast" role="status">{m}</div> : null;
 }
 
+function EventTimeline({ events, users }) {
+  const sortedEvents = [...events].sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+  if (!sortedEvents.length) return <p className="timeline-empty">Aucune étape enregistrée.</p>;
+  return <ol className="event-timeline">{sortedEvents.map(event => {
+    const author = users.find(person => person.id === event.createdBy)?.nom || 'Équipe';
+    const timestamp = new Date(event.createdAt);
+    return <li key={event.id} className={'event-' + event.type}>
+      <span className="event-marker" aria-hidden="true"/>
+      <div><b>{EVENT_LABELS[event.type] || 'Étape'}</b>
+        {event.message && <p>{event.message}</p>}
+        <small>{Number.isNaN(timestamp.getTime()) ? '' : timestamp.toLocaleString('fr-FR')} · {author}</small>
+      </div>
+    </li>;
+  })}</ol>;
+}
+
+function ParcelJournal({ parcel, events, users, onAddNote }) {
+  const parcelEvents = events.filter(event => event.colisId === parcel.id);
+  const noteId = 'note-' + parcel.id;
+  const submitNote = event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    if (onAddNote(parcel, new FormData(form).get('message'))) form.reset();
+  };
+  return <details className="parcel-journal">
+    <summary>Journal du colis ({parcelEvents.length})</summary>
+    <EventTimeline events={parcelEvents} users={users}/>
+    <form className="journal-note" onSubmit={submitNote}>
+      <label htmlFor={noteId}>Ajouter une note</label>
+      <textarea id={noteId} name="message" rows="2" maxLength="1000" required/>
+      <button type="submit">Ajouter la note</button>
+    </form>
+  </details>;
+}
+
 export default function App() {
   const [d, setD] = useState(load);
   const [user, setUser] = useState(loadSession);
@@ -119,6 +165,12 @@ export default function App() {
   const [approvalRoles, setApprovalRoles] = useState({});
   const [pendingRegistrations, setPendingRegistrations] = useState([]);
   const [registrationError, setRegistrationError] = useState('');
+  const [technicalDetails, setTechnicalDetails] = useState('');
+  const [selectedContainerId, setSelectedContainerId] = useState('');
+  const [containerStatusFilter, setContainerStatusFilter] = useState('');
+  const [showContainerForm, setShowContainerForm] = useState(false);
+  const [showUnassignedParcels, setShowUnassignedParcels] = useState(false);
+  const [containerFormError, setContainerFormError] = useState('');
   const [lastId, setLastId] = useState(null), [editId, setEditId] = useState(null), [activityFilter, setActivityFilter] = useState('');
   const [closureDate, setClosureDate] = useState(today()), [counted, setCounted] = useState('');
   const [selectedClient, setSelectedClient] = useState(null), [filters, setFilters] = useState({ from: '', to: '', receipt: '', status: '', client: '', mode: '', cashier: '' });
@@ -127,6 +179,11 @@ export default function App() {
   const [reportPeriod, setReportPeriod] = useState('jour'), [printClosureId, setPrintClosureId] = useState('');
   const [remoteState, setRemoteState] = useState(() => isSupabaseConfigured() && loadSession()?.remote ? 'loading' : 'local');
   const mainRef = useRef();
+  const reportError = (context, error, details) => {
+    console.error(context, error);
+    setTechnicalDetails(details || getTechnicalErrorMessage(error));
+    return getFriendlyErrorMessage(error);
+  };
   useEffect(() => { if (!d.loadError) save(d); }, [d]);
   useEffect(() => {
     const updateRoute = () => setTrackingRef(trackingFromHash());
@@ -140,7 +197,11 @@ export default function App() {
     (async () => {
       try {
         const result = await syncAll(d);
-        if (!result.ok) throw new Error(result.msg);
+        if (!result.ok) {
+          const error = new Error(result.msg);
+          error.technicalMessage = result.technicalDetails;
+          throw error;
+        }
         const remoteData = await loadRemoteData(d);
         if (active) {
           setD(remoteData);
@@ -148,8 +209,8 @@ export default function App() {
           setRemoteState('connected');
         }
       } catch (error) {
-        console.error('Chargement ou synchronisation Supabase impossible.', error);
-        if (active) { setRemoteState('error'); setToast('Connexion active; les données locales restent conservées. Synchronisez à nouveau : ' + error.message); }
+        const message = reportError('Chargement des données impossible.', error);
+        if (active) { setRemoteState('error'); setToast('Vos données locales sont conservées. ' + message); }
       }
     })();
     return () => { active = false; };
@@ -174,8 +235,8 @@ export default function App() {
           }));
         }
       } catch (error) {
-        console.error('Actualisation des demandes de compte impossible.', error);
-        if (active) setRegistrationError(error.message || 'Impossible de charger les demandes de compte.');
+        const message = reportError('Chargement des demandes de compte impossible.', error);
+        if (active) setRegistrationError(message);
       }
     };
     refreshRequests();
@@ -214,15 +275,15 @@ export default function App() {
   }
   const supabaseConfigError = getSupabaseConfigurationError();
   if (supabaseConfigError) return <main className="storage-error" role="alert">
-    <h1>Configuration Supabase incorrecte</h1><p>{supabaseConfigError}</p>
-    <p>Les données ne seront pas envoyées vers Supabase tant que la configuration du site ne sera pas corrigée.</p>
+    <h1>Connexion indisponible</h1><p>{supabaseConfigError}</p>
+    <p>Vos données restent conservées sur cet appareil.</p>
   </main>;
   if (!user || (isSupabaseConfigured() && !user.remote)) return <Login users={d.users} remote={isSupabaseConfigured()} onLogin={async (login, password) => {
     const signedIn = await authenticate(login, password, d.localUsers || d.users);
     if (!signedIn) return null;
     if (signedIn.remote) {
       const localCount = d.colis.length + d.docs.length + d.clients.length + d.activity.length + d.closures.length;
-      if (localCount && !window.confirm('Importer les données locales dans Supabase avant de charger les données partagées ? ' + d.colis.length + ' colis, ' + d.docs.length + ' documents, ' + d.clients.length + ' clients, ' + d.activity.length + ' entrées du journal et ' + d.closures.length + ' clôtures. Les numéros et données existants seront conservés; un conflit de document sera signalé sans effacement.')) {
+      if (localCount && !window.confirm('Importer les données de cet appareil avant de charger les données partagées ? ' + d.colis.length + ' colis, ' + d.docs.length + ' documents, ' + d.clients.length + ' clients, ' + d.activity.length + ' entrées du journal et ' + d.closures.length + ' clôtures. Les numéros et données existants seront conservés; un conflit sera signalé sans effacement.')) {
         await logout();
         throw new Error('Connexion annulée; vos données locales sont inchangées.');
       }
@@ -234,8 +295,8 @@ export default function App() {
     return signedIn;
   }} onSignUp={registerRemoteUser}/>;
   if (user?.remote && remoteState === 'loading') return <main className="remote-loading" role="status" aria-live="polite">
-    <div className="sync-spinner" aria-hidden="true"/><h1>Connexion à Supabase</h1>
-    <p>Synchronisation des données locales et chargement de l’espace partagé…</p>
+    <div className="sync-spinner" aria-hidden="true"/><h1>Chargement de vos données…</h1>
+    <p>Veuillez patienter.</p>
   </main>;
   const can = a => PERM[user.role].includes(a);
   const parcelMode = user.role === 'agent_maritime' ? 'maritime' : user.role === 'agent_aerien' ? 'aerien' : '';
@@ -244,6 +305,7 @@ export default function App() {
   const canChangeParcel = parcel => user.role === 'magasinier' || (can('colis') && canOperateParcel(parcel));
   const canEditParcel = parcel => user.role !== 'magasinier' && can('colis') && canSeeParcel(parcel)
     && canOperateParcel(parcel) && !hasReceipt(parcel);
+  const hasReceipt = c => d.docs.some(x => x.type === 'recu' && x.colisId === c.id);
   const reviewRegistration = async (profile, approve) => {
     const role = approvalRoles[profile.id] || 'agent';
     const action = approve ? 'Valider' : 'Refuser';
@@ -257,13 +319,14 @@ export default function App() {
         addActivity(n, user, approve ? 'Validation' : 'Refus', 'Compte ' + profile.login);
       });
       setToast(approve ? 'Compte activé' : 'Demande refusée');
-    } catch (error) { alert('Impossible de traiter cette demande : ' + error.message); }
+    } catch (error) { alert('Impossible de traiter cette demande. ' + reportError('Traitement de demande impossible.', error)); }
   };
   const synchronize = async () => {
     setRemoteState('loading');
     const result = await syncAll(d);
     if (!result.ok) {
       setRemoteState(user.remote ? 'error' : 'local');
+      setTechnicalDetails(result.technicalDetails || '');
       alert(result.msg + '\n' + pending + ' élément(s) en attente.');
       return;
     }
@@ -274,7 +337,8 @@ export default function App() {
         setPendingRegistrations(remoteData.users.filter(profile => profile.status === 'pending'));
         setRemoteState('connected');
       } catch (error) {
-        setRemoteState('error'); alert('Synchronisation effectuée, mais rechargement Supabase impossible : ' + error.message);
+        setRemoteState('error');
+        alert('Les données ont été envoyées, mais leur rechargement a échoué. ' + reportError('Rechargement des données impossible.', error));
       }
     } else { setRemoteState('local'); alert(result.msg + '\n' + pending + ' élément(s) en attente.'); }
   };
@@ -284,9 +348,120 @@ export default function App() {
   const remise = c => Number(c.remiseMagasinage || 0);
   const totalDu = c => Math.max(0, c.montant + frais(c) - remise(c));
   const reste = c => Math.max(0, totalDu(c) - paye(c));
-  const pending = [...d.colis, ...d.docs, ...d.activity, ...d.closures].filter(x => !x.remoteId).length + (d.settingsDirty ? 1 : 0);
+  const pending = [...d.colis, ...d.docs, ...d.activity, ...d.closures].filter(x => !x.remoteId).length
+    + d.conteneurs.filter(container => !container.remoteId || !container.synced).length
+    + d.colisEvents.filter(event => event.type === 'note' && !event.remoteId).length
+    + (d.settingsDirty ? 1 : 0);
   const closeView = () => window.gsap && !reduce() ? window.gsap.to('.modal', { opacity: 0, duration: .2, onComplete: () => setView(null) }) : setView(null);
-  const hasReceipt = c => d.docs.some(x => x.type === 'recu' && x.colisId === c.id);
+
+  const createContainer = event => {
+    event.preventDefault();
+    const values = Object.fromEntries(new FormData(event.currentTarget));
+    const numero = String(values.numero || '').trim().toUpperCase();
+    const mode = parcelMode || values.mode;
+    if (!numero) { setContainerFormError('Le numéro du conteneur est obligatoire.'); return; }
+    if (d.conteneurs.some(container => String(container.numero || '').trim().toUpperCase() === numero)) {
+      setContainerFormError('Ce numéro de conteneur existe déjà.');
+      return;
+    }
+    if (!['maritime', 'aerien'].includes(mode)) {
+      setContainerFormError('Choisissez un mode de transport.');
+      return;
+    }
+    const id = uid();
+    const createdAt = new Date().toISOString();
+    upd(data => {
+      data.conteneurs.unshift({
+        id, numero, mode, statut: 'chargement',
+        dateDepart: values.dateDepart || '', dateArriveePrevue: values.dateArriveePrevue || '',
+        dateArrivee: '', notes: String(values.notes || '').trim(), createdBy: user.id,
+        createdAt, updatedAt: createdAt, synced: false
+      });
+      addActivity(data, user, 'Création', 'Conteneur ' + numero);
+    });
+    setContainerFormError('');
+    setShowContainerForm(false);
+    setSelectedContainerId(id);
+    setToast('Conteneur créé · en attente d’envoi');
+  };
+
+  const changeContainerStatus = (container, status) => {
+    const label = CONTAINER_STATUSES.find(item => item.value === status)?.label || status;
+    const action = status === 'en_route' ? 'le départ'
+      : status === 'arrive' ? 'l’arrivée' : 'le déchargement';
+    if (!window.confirm('Confirmer ' + action + ' du conteneur ' + container.numero + ' ?')) return;
+    upd(data => {
+      const target = data.conteneurs.find(item => item.id === container.id);
+      if (!target) return;
+      target.statut = status;
+      if (status === 'en_route') target.dateDepart = today();
+      if (status === 'arrive') target.dateArrivee = today();
+      target.synced = false;
+      addActivity(data, user, 'Modification', 'Conteneur ' + container.numero + ' : ' + label);
+    });
+    setToast('Statut du conteneur mis à jour');
+  };
+
+  const assignParcel = (container, parcel) => {
+    if (!canEditParcel(parcel)) return;
+    if (parcel.transport && parcel.transport !== container.mode) {
+      setToast('La voie du colis ne correspond pas au conteneur.');
+      return;
+    }
+    upd(data => {
+      const target = data.colis.find(item => item.id === parcel.id);
+      if (!target) return;
+      target.conteneurId = container.id;
+      target.synced = false;
+      addActivity(data, user, 'Modification', 'Colis ' + parcel.ref + ' affecté au conteneur ' + container.numero);
+    });
+    setShowUnassignedParcels(false);
+    setToast('Colis affecté au conteneur');
+  };
+
+  const saveContainerParcel = (parcel, event) => {
+    event.preventDefault();
+    const values = Object.fromEntries(new FormData(event.currentTarget));
+    const cartons = Number(values.cartons);
+    const poidsKg = Number(values.poidsKg);
+    if (!['caisse', 'colis', 'carton'].includes(values.emballage)) {
+      setToast('Choisissez la nature de l’emballage.');
+      return;
+    }
+    if (!Number.isInteger(cartons) || cartons < 1) {
+      setToast('Le nombre d’unités doit être un entier supérieur ou égal à 1.');
+      return;
+    }
+    if (values.poidsKg === '' || !Number.isFinite(poidsKg) || poidsKg < 0) {
+      setToast('Le poids doit être supérieur ou égal à 0 kg.');
+      return;
+    }
+    upd(data => {
+      const target = data.colis.find(item => item.id === parcel.id);
+      if (!target) return;
+      target.emballage = values.emballage;
+      target.cartons = cartons;
+      target.poidsKg = poidsKg;
+      target.synced = false;
+      addActivity(data, user, 'Modification', 'Emballage et poids du colis ' + parcel.ref);
+    });
+    setToast('Informations du colis enregistrées');
+  };
+
+  const addParcelNote = (parcel, message) => {
+    const note = String(message || '').trim();
+    if (!note) { setToast('Saisissez une note.'); return false; }
+    const createdAt = new Date().toISOString();
+    upd(data => {
+      data.colisEvents.unshift({
+        id: uid(), colisId: parcel.id, conteneurId: parcel.conteneurId || null,
+        type: 'note', message: note, createdBy: user.id, createdAt, synced: false
+      });
+      addActivity(data, user, 'Note', 'Colis ' + parcel.ref);
+    });
+    setToast('Note ajoutée · en attente d’envoi');
+    return true;
+  };
 
   const addColis = f => {
     const id = editId || uid();
@@ -321,7 +496,7 @@ export default function App() {
       numero = user.remote ? await nextRemoteNumber(type) :
         (type === 'recu' ? String(num).padStart(7, '0') : 'D-' + String(num).padStart(4, '0'));
     } catch (error) {
-      alert('Impossible de réserver un numéro Supabase. Aucun document n’a été créé.\n' + error.message);
+      alert('Impossible de créer le document. ' + reportError('Réservation de numéro impossible.', error));
       return;
     }
     const fee = frais(c), discount = remise(c);
@@ -413,17 +588,17 @@ export default function App() {
   };
   const connectBluetooth = async () => {
     try { const connection = await connectPrinter(); setPrinter(connection); setPrinterMessage('Imprimante connectée : ' + (connection.device.name || 'appareil BLE')); }
-    catch (error) { setPrinterMessage(error.message + (bluetoothAvailable() ? '' : ' Repli : utilisez « Imprimer / Enregistrer en PDF ».')); }
+    catch (error) { setPrinterMessage(reportError('Connexion à l’imprimante impossible.', error) + (bluetoothAvailable() ? '' : ' Utilisez « Imprimer / Enregistrer en PDF ».')); }
   };
   const bluetoothPrint = async () => {
     try {
       const bytes = await printReceiptBluetooth(view, printer, printerTest);
       setBytePreview(bytesAsHex(bytes));
       setPrinterMessage(printerTest ? 'Mode test : octets ESC/POS préparés, aucun envoi à l’imprimante.' : 'Reçu envoyé à l’imprimante.');
-    } catch (error) { setPrinterMessage(error.message + ' Repli : utilisez « Imprimer / Enregistrer en PDF ».'); }
+    } catch (error) { setPrinterMessage(reportError('Impression impossible.', error) + ' Utilisez « Imprimer / Enregistrer en PDF ».'); }
   };
 
-  const tabs = ['dash', 'colis', 'docs', 'clients', 'caisse', 'reports', 'journal', 'users']
+  const tabs = ['dash', 'colis', 'docs', 'clients', 'caisse', 'reports', 'journal', 'users', 'conteneurs']
     .filter(k => k === 'docs' ? can('devis') || can('recu') : can(k));
   const list = d.colis.filter(c => canSeeParcel(c) && (c.ref + c.nom + c.tel).toLowerCase().includes(q.toLowerCase())
     && (!filters.from || (c.creeLe || c.arrivee || '') >= filters.from)
@@ -431,6 +606,42 @@ export default function App() {
     && (!filters.status || c.statut === filters.status)
     && (!filters.client || c.nom.toLowerCase().includes(filters.client.toLowerCase())));
   const visibleClients = d.clients.filter(c => !parcelMode || d.colis.some(p => canSeeParcel(p) && (p.clientId === c.id || p.tel === c.tel)));
+  const visibleContainers = d.conteneurs.filter(container =>
+    (!parcelMode || container.mode === parcelMode) &&
+    (!containerStatusFilter || container.statut === containerStatusFilter)
+  );
+  const selectedContainer = d.conteneurs.find(container =>
+    container.id === selectedContainerId && (!parcelMode || container.mode === parcelMode)
+  );
+  const selectedContainerParcels = selectedContainer
+    ? d.colis.filter(parcel => parcel.conteneurId === selectedContainer.id && canSeeParcel(parcel))
+    : [];
+  const selectedContainerEvents = selectedContainer
+    ? d.colisEvents.filter(event =>
+      event.conteneurId === selectedContainer.id ||
+      selectedContainerParcels.some(parcel => parcel.id === event.colisId)
+    )
+    : [];
+  const availableContainerParcels = selectedContainer
+    ? d.colis.filter(parcel => !parcel.conteneurId && canSeeParcel(parcel) &&
+      canOperateParcel(parcel) && (!parcel.transport || parcel.transport === selectedContainer.mode) &&
+      canEditParcel(parcel))
+    : [];
+  const containerMetrics = container => {
+    const parcels = d.colis.filter(parcel => parcel.conteneurId === container.id);
+    const hasPendingParcel = parcels.some(parcel => !parcel.synced);
+    if (container.remoteId && !hasPendingParcel) return {
+      nbColis: Number(container.nbColis || 0),
+      poidsTotalKg: Number(container.poidsTotalKg || 0),
+      cbmTotal: Number(container.cbmTotal || 0)
+    };
+    return {
+      nbColis: parcels.length,
+      poidsTotalKg: parcels.reduce((sum, parcel) => sum + Number(parcel.poidsKg || 0), 0),
+      cbmTotal: parcels.reduce((sum, parcel) => sum + Number(parcel.cbm || 0), 0)
+    };
+  };
+  const canManageContainers = ['admin', 'secretaire', 'agent_maritime', 'agent_aerien'].includes(user.role);
   const filteredDocs = d.docs.filter(x => can(x.type) && canSeeParcel(d.colis.find(c => c.id === x.colisId) || {})
     && (!filters.from || x.date >= filters.from) && (!filters.to || x.date <= filters.to)
     && (!filters.receipt || x.numero.toLowerCase().includes(filters.receipt.toLowerCase()))
@@ -473,13 +684,13 @@ export default function App() {
     <aside className="side"><div className="brand">{d.settings.logo ? <img className="brand-logo" src={d.settings.logo} alt="Logo Kamga Cargo"/> : <i>KC</i>}<span>Kamga Cargo<small>LOGISTICS SUITE</small></span></div>
       <p className="nav-caption">ESPACE DE TRAVAIL</p>
       <nav className="side-nav" aria-label="Navigation principale">{tabs.map(k => <button key={k} className={tab === k ? 'on' : ''} aria-current={tab === k ? 'page' : undefined} onClick={() => setTab(k)}><span className="nav-icon">{ICON[k]}</span>{TITLES[k]}{k === 'colis' && pending > 0 && <span className="nav-count">{pending}</span>}</button>)}</nav>
-      <div className="sidebar-status"><span className="status-light"/>Espace local sécurisé<small>{pending} élément(s) à synchroniser</small></div>
+      <div className="sidebar-status"><span className="status-light"/>Espace de travail<small>{pending} élément(s) à envoyer</small></div>
       <div className="sidebar-user"><span className="avatar">{user.nom.slice(0, 1).toUpperCase()}</span><span>{user.nom}<small>{ROLE_LABELS[user.role] || user.role}</small></span></div>
     </aside>
     <div className="content"><div className="top"><div className="top-heading"><span className="top-kicker">KAMGA CARGO <i>/</i> OPÉRATIONS</span><h1>{TITLES[tab]}</h1></div>
-      <div className="top-actions"><span className="today-label">{formattedToday}</span><span className={'remote-status '+remoteState}>{remoteState === 'connected' ? 'Supabase connecté' : remoteState === 'loading' ? 'Synchronisation…' : remoteState === 'error' ? 'Hors ligne / erreur' : 'Mode local'} · {pending} en attente</span>
-        <button className="sync-button" onClick={synchronize} disabled={remoteState === 'loading'}><span className="sync-dot"/>Synchroniser</button>
-        <button className="logout-button" aria-label="Quitter la session" title="Quitter la session" onClick={async () => { try { await logout(); } catch (error) { alert('Déconnexion Supabase impossible : ' + error.message); } finally { clearSession(); setUser(null); } }}>↗</button></div></div>
+      <div className="top-actions"><span className="today-label">{formattedToday}</span><span className={'remote-status '+remoteState}>{remoteState === 'connected' ? 'En ligne' : remoteState === 'loading' ? 'Chargement…' : remoteState === 'error' ? 'Hors ligne' : 'Mode local'} · {pending} en attente</span>
+        <button className="sync-button" onClick={synchronize} disabled={remoteState === 'loading'}><span className="sync-dot"/>Mettre à jour</button>
+        <button className="logout-button" aria-label="Quitter la session" title="Quitter la session" onClick={async () => { try { await logout(); } catch (error) { alert(reportError('Déconnexion impossible.', error)); } finally { clearSession(); setUser(null); } }}>↗</button></div></div>
       <main ref={mainRef}>
         {tab === 'dash' && can('dash') && <>
           <section className="dash-hero rise">
@@ -509,7 +720,7 @@ export default function App() {
             <small>Actualisation automatique toutes les 15 secondes.</small>
           </section>}
           {can('users') && registrationError && <p className="card err" role="alert">
-            Actualisation des demandes impossible : {registrationError}. Vérifiez que les migrations d’inscription et de rôles sont exécutées dans Supabase.
+            Impossible d’actualiser les demandes de compte. {registrationError}
           </p>}
           <div className="dash-grid">
             <section className="dash-panel recent-panel rise"><div className="panel-heading"><div><p className="eyebrow">SUIVI EN TEMPS RÉEL</p><h2>Dernières expéditions</h2></div>
@@ -560,7 +771,8 @@ export default function App() {
           {list.map(c => <div className={'card colis rise' + (c.id === lastId ? ' fresh' : '')} key={c.id}>
             <div><b>{c.ref}</b> · {c.nom} · {c.tel}<br/>{c.cartons} carton(s) · {c.cbm} CBM · <b>{fmt(c.montant)} FCFA</b>
               {frais(c) > 0 && <> · magasinage {fmt(frais(c))} FCFA</>} · reste {fmt(reste(c))} FCFA<br/>
-              <small>{TRANSPORTS[c.transport] || 'Voie non précisée'} · {c.statut}{c.dateArrivee ? ' · arrivé le ' + dt(c.dateArrivee) : ''}{frais(c) > 0 ? ' · ' + storageInfo(c, d.settings).days + ' jour(s) de stockage' : ''}</small></div>
+              <small>{TRANSPORTS[c.transport] || 'Voie non précisée'} · {c.statut}{c.dateArrivee ? ' · arrivé le ' + dt(c.dateArrivee) : ''}{frais(c) > 0 ? ' · ' + storageInfo(c, d.settings).days + ' jour(s) de stockage' : ''}</small>
+              <ParcelJournal parcel={c} events={d.colisEvents} users={d.users} onAddNote={addParcelNote}/></div>
             <div className="acts"><select aria-label={'Statut ' + c.ref} value={c.statut} disabled={!canChangeParcel(c)} onChange={e => changeStatus(c, e.target.value)}>{STAT.map(s => <option key={s}>{s}</option>)}</select>
               {canEditParcel(c) && <button className="sec" onClick={() => { setEditId(c.id); setOpen(true); window.scrollTo({ top: 0, behavior: 'smooth' }); }}>Modifier</button>}
               {user.role === 'admin' && c.statut === 'Arrivé' && frais(c) > remise(c) && <button className="sec" onClick={() => grantDiscount(c)}>Accorder une remise</button>}
@@ -568,6 +780,123 @@ export default function App() {
               {can('devis') && canOperateParcel(c) && <button className="sec" onClick={() => makeDoc(c, 'devis')}>Créer un devis</button>}
               {can('recu') && reste(c) > 0 && <button onClick={() => makeDoc(c, 'recu')}>Encaisser (reçu)</button>}
             </div></div>)}
+        </>}
+
+        {tab === 'conteneurs' && can('conteneurs') && <>
+          {!selectedContainer ? <>
+            <div className="tools container-tools rise">
+              <label>Filtrer par statut<select value={containerStatusFilter} onChange={event => setContainerStatusFilter(event.target.value)}>
+                <option value="">Tous les statuts</option>
+                {CONTAINER_STATUSES.map(status => <option key={status.value} value={status.value}>{status.label}</option>)}
+              </select></label>
+              {canManageContainers && <button onClick={() => { setContainerFormError(''); setShowContainerForm(value => !value); }}>
+                {showContainerForm ? 'Fermer' : '+ Nouveau conteneur'}
+              </button>}
+            </div>
+            {showContainerForm && canManageContainers && <Panel><form className="card grid container-form" onSubmit={createContainer}>
+              <label>Numéro du conteneur<input name="numero" maxLength="80" autoComplete="off" required/></label>
+              {parcelMode
+                ? <label>Mode de transport<input value={TRANSPORTS[parcelMode]} readOnly/><input type="hidden" name="mode" value={parcelMode}/></label>
+                : <label>Mode de transport<select name="mode" defaultValue="" required>
+                  <option value="" disabled>Choisir un mode</option>
+                  <option value="maritime">Maritime</option><option value="aerien">Aérien</option>
+                </select></label>}
+              <label>Date de départ<input name="dateDepart" type="date"/></label>
+              <label>Arrivée prévue<input name="dateArriveePrevue" type="date"/></label>
+              <label className="container-notes-field">Notes<textarea name="notes" rows="2" maxLength="1000"/></label>
+              {containerFormError && <p className="container-form-error" role="alert">{containerFormError}</p>}
+              <button type="submit">Créer le conteneur</button>
+            </form></Panel>}
+            {visibleContainers.length === 0
+              ? <p className="empty rise">Aucun conteneur pour ce filtre.</p>
+              : <div className="container-list">{visibleContainers.map(container => {
+                const metrics = containerMetrics(container);
+                const status = CONTAINER_STATUSES.find(item => item.value === container.statut);
+                return <button type="button" className="container-card card rise" key={container.id} onClick={() => setSelectedContainerId(container.id)}>
+                  <span className="container-card-heading"><b>{container.numero}</b>
+                    <span className={'container-status status-' + container.statut}><i aria-hidden="true"/>{status?.label || container.statut}</span>
+                  </span>
+                  <span className="container-mode">{TRANSPORTS[container.mode] || 'Mode non précisé'}</span>
+                  <span className="container-dates">
+                    <span>Départ : {container.dateDepart ? dt(container.dateDepart) : '—'}</span>
+                    <span>Arrivée prévue : {container.dateArriveePrevue ? dt(container.dateArriveePrevue) : '—'}</span>
+                  </span>
+                  <span className="container-metrics">
+                    <span><b>{metrics.nbColis}</b> colis</span>
+                    <span><b>{MEASURE.format(metrics.poidsTotalKg)}</b> kg</span>
+                    <span><b>{MEASURE.format(metrics.cbmTotal)}</b> CBM</span>
+                  </span>
+                  {(!container.remoteId || !container.synced) && <span className="container-pending">En attente d’envoi</span>}
+                </button>;
+              })}</div>}
+          </> : <>
+            <div className="container-detail-tools rise">
+              <button type="button" className="sec" onClick={() => { setSelectedContainerId(''); setShowUnassignedParcels(false); }}>← Tous les conteneurs</button>
+              {(!selectedContainer.remoteId || !selectedContainer.synced) && <span className="container-pending">En attente d’envoi</span>}
+            </div>
+            <section className="card container-detail rise">
+              <div className="container-detail-heading">
+                <div><p className="eyebrow">{TRANSPORTS[selectedContainer.mode] || 'Transport'}</p><h2>{selectedContainer.numero}</h2></div>
+                <span className={'container-status status-' + selectedContainer.statut}>
+                  <i aria-hidden="true"/>{CONTAINER_STATUSES.find(item => item.value === selectedContainer.statut)?.label || selectedContainer.statut}
+                </span>
+              </div>
+              <div className="container-dates">
+                <span>Départ : {selectedContainer.dateDepart ? dt(selectedContainer.dateDepart) : '—'}</span>
+                <span>Arrivée prévue : {selectedContainer.dateArriveePrevue ? dt(selectedContainer.dateArriveePrevue) : '—'}</span>
+                <span>Arrivée réelle : {selectedContainer.dateArrivee ? dt(selectedContainer.dateArrivee) : '—'}</span>
+              </div>
+              {selectedContainer.notes && <p className="container-detail-notes">{selectedContainer.notes}</p>}
+              <div className="container-status-actions">
+                {user.role !== 'magasinier' && selectedContainer.statut === 'chargement' &&
+                  <button onClick={() => changeContainerStatus(selectedContainer, 'en_route')}>Signaler le départ</button>}
+                {selectedContainer.statut === 'en_route' &&
+                  <button onClick={() => changeContainerStatus(selectedContainer, 'arrive')}>Signaler l’arrivée</button>}
+                {selectedContainer.statut === 'arrive' &&
+                  <button onClick={() => changeContainerStatus(selectedContainer, 'decharge')}>Marquer déchargé</button>}
+              </div>
+            </section>
+
+            <section className="card container-parcels-section rise">
+              <div className="panel-heading"><div><p className="eyebrow">CONTENU</p><h2>Colis de ce conteneur</h2></div>
+                {canManageContainers && <button onClick={() => setShowUnassignedParcels(value => !value)}>
+                  {showUnassignedParcels ? 'Fermer' : '+ Ajouter un colis'}
+                </button>}
+              </div>
+              {showUnassignedParcels && <div className="available-parcels">
+                <h3>Colis non affectés</h3>
+                {availableContainerParcels.length
+                  ? availableContainerParcels.map(parcel => <div className="available-parcel" key={parcel.id}>
+                    <span><b>{parcel.ref}</b> · {parcel.nom}<small>{TRANSPORTS[parcel.transport] || 'Voie non précisée'} · {parcel.cartons} unité(s)</small></span>
+                    <button className="sec" onClick={() => assignParcel(selectedContainer, parcel)}>Ajouter</button>
+                  </div>)
+                  : <p>Aucun colis disponible pour ce conteneur.</p>}
+              </div>}
+              {selectedContainerParcels.length
+                ? <div className="container-parcel-list">{selectedContainerParcels.map(parcel => <article className="container-parcel" key={parcel.id}>
+                  <div className="container-parcel-heading"><div><b>{parcel.ref}</b><span>{parcel.nom}</span></div>
+                    <small>{parcel.tel}</small></div>
+                  {canEditParcel(parcel) ? <form className="container-parcel-form" onSubmit={event => saveContainerParcel(parcel, event)}>
+                    <label>Nature de l’emballage<select name="emballage" defaultValue={parcel.emballage || ''} required>
+                      <option value="" disabled>Choisir</option>
+                      <option value="caisse">Caisse</option><option value="colis">Colis</option><option value="carton">Carton</option>
+                    </select></label>
+                    <label>Nombre d’unités<input name="cartons" type="number" min="1" step="1" defaultValue={parcel.cartons || 1} required/></label>
+                    <label>Poids (kg)<input name="poidsKg" type="number" min="0" step="0.01" defaultValue={parcel.poidsKg ?? ''} required/></label>
+                    <button type="submit">Enregistrer</button>
+                  </form> : <p className="parcel-container-readonly">
+                    {parcel.emballage ? 'Emballage : ' + parcel.emballage : 'Emballage non renseigné'} · {parcel.cartons} unité(s) · {parcel.poidsKg == null ? 'Poids non renseigné' : MEASURE.format(parcel.poidsKg) + ' kg'}
+                  </p>}
+                  <ParcelJournal parcel={parcel} events={d.colisEvents} users={d.users} onAddNote={addParcelNote}/>
+                </article>)}</div>
+                : <p className="empty">Aucun colis affecté à ce conteneur.</p>}
+            </section>
+
+            <section className="card container-events rise">
+              <div className="panel-heading"><div><p className="eyebrow">SUIVI</p><h2>Journal des étapes</h2></div></div>
+              <EventTimeline events={selectedContainerEvents} users={d.users}/>
+            </section>
+          </>}
         </>}
 
         {tab === 'docs' && <>
@@ -581,7 +910,7 @@ export default function App() {
           {d.docs.length === 0 && <p className="empty rise">Aucun document. Créez un devis ou un reçu depuis un colis.</p>}
           {filteredDocs.map(x => <div className={'card colis rise' + (x.id === lastId ? ' fresh' : '')} key={x.id}>
             <div><b>{x.type === 'recu' ? 'Reçu' : 'Devis'} {x.numero}</b> · {x.nom} · {dt(x.date)}{x.annule ? <strong className="err"> · ANNULÉ</strong> : ''}<br/>
-              {x.ref} · {x.type === 'recu' ? 'payé ' + fmt(x.avance) + ' FCFA · ' + (x.modePaiement || '—') : 'total ' + fmt(x.montant) + ' FCFA'} · caissier : {x.par} {x.synced ? '' : '· en attente de synchro'}</div>
+              {x.ref} · {x.type === 'recu' ? 'payé ' + fmt(x.avance) + ' FCFA · ' + (x.modePaiement || '—') : 'total ' + fmt(x.montant) + ' FCFA'} · caissier : {x.par} {x.synced ? '' : '· en attente d’envoi'}</div>
             <div className="acts"><button className="sec" onClick={() => setView(x)}>Voir / imprimer</button>
               {!x.annule && ((x.type === 'recu' && user.role === 'admin') || (x.type === 'devis' && ['admin', 'caissier'].includes(user.role))) &&
                 <button className="danger" onClick={() => cancelDoc(x)}>Annuler</button>}</div></div>)}
@@ -671,6 +1000,10 @@ export default function App() {
               {d.settings.logo && <img className="settings-logo" src={d.settings.logo} alt="Aperçu du logo"/>}</label>
           </>}
         </>}
+        {user.role === 'admin' && technicalDetails && <details className="card technical-details">
+          <summary>Détails techniques</summary>
+          <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{technicalDetails}</pre>
+        </details>}
       </main><Footer/>
     </div>
     <Toast m={toast} done={() => setToast('')}/>
