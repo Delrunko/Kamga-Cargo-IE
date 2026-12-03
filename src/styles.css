@@ -90,6 +90,15 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .tracking-status{display:inline-block;background:var(--g);color:#fff;padding:10px 16px;border-radius:30px;font-weight:700}
 .storage-error{max-width:680px;margin:10vh auto;padding:24px;background:#fff;border-left:6px solid var(--r);border-radius:8px}
 .settings-logo{display:block;max-width:180px;max-height:100px;object-fit:contain;margin-top:8px}
+.user-admin-card{display:grid;gap:14px}
+.user-admin-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
+.user-admin-fields label{display:grid;gap:5px;color:var(--mute);font-size:12px;font-weight:650}
+.user-admin-actions{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.permission-group{margin:16px 0;padding:14px;border:1px solid var(--line);border-radius:10px}
+.permission-group legend{padding:0 6px;font-weight:750;color:var(--gd)}
+.permission-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px 14px}
+.permission-grid label{display:flex;align-items:center;gap:9px;min-height:44px;font-size:13px}
+.permission-grid input{flex:0 0 20px;width:20px;min-height:20px;height:20px;margin:0;accent-color:var(--g)}
 .byte-preview{max-width:min(100%,520px);overflow-wrap:anywhere}
 .byte-preview code{display:block;white-space:normal;margin-top:8px}
 .app-footer{text-align:center;padding:14px 18px;border-top:1px solid var(--line);color:var(--mute);font-size:13px;background:#fff}
@@ -114,6 +123,8 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
   .filters label{min-width:0}
   .grid{grid-template-columns:1fr}
   .grid>button{width:100%}
+  .user-admin-actions{align-items:stretch}
+  .user-admin-actions button{flex:1}
   .colis .acts{width:100%;justify-content:stretch}
   .colis .acts button,.colis .acts .button-link,.colis .acts select{flex:1;text-align:center;justify-content:center;min-height:44px}
   .report-area{padding:10px}

@@ -169,7 +169,7 @@ export async function signIn(email, password) {
     refresh_token: result.refresh_token,
     expires_at: Date.now() + result.expires_in * 1000
   });
-  const [profile] = await restRequest('profiles', { query: '?select=id,nom,email,role,status&id=eq.' + encodeURIComponent(result.user.id) });
+  const [profile] = await restRequest('profiles', { query: '?select=id,nom,email,role,status,poste_id&id=eq.' + encodeURIComponent(result.user.id) });
   if (!profile) {
     try { await signOut(); } catch (error) { console.error('Nettoyage de session après connexion refusée impossible.', error); }
     throw userError(GENERIC_ERROR, 'Aucun profil associé à ce compte.');
@@ -181,11 +181,15 @@ export async function signIn(email, password) {
     try { await signOut(); } catch (error) { console.error('Nettoyage de session après connexion refusée impossible.', error); }
     throw userError(message, 'Compte non actif : status=' + String(profile.status));
   }
+  if (profile.status === 'disabled') {
+    try { await signOut(); } catch (error) { console.error('Nettoyage de session après connexion refusée impossible.', error); }
+    throw userError("Ce compte a été désactivé. Contactez l'administrateur.", 'Compte désactivé.');
+  }
   if (profile.status !== 'active') {
     try { await signOut(); } catch (error) { console.error('Nettoyage de session après connexion refusée impossible.', error); }
     throw userError(GENERIC_ERROR, 'Statut de compte non reconnu.');
   }
-  return { id: profile.id, nom: profile.nom || result.user.email, role: profile.role, email: result.user.email, remote: true, access_token: result.access_token, refresh_token: result.refresh_token, expires_at: Date.now() + result.expires_in * 1000 };
+  return { id: profile.id, nom: profile.nom || result.user.email, role: profile.role, posteId: profile.poste_id || '', email: result.user.email, remote: true, access_token: result.access_token, refresh_token: result.refresh_token, expires_at: Date.now() + result.expires_in * 1000 };
 }
 
 export async function signUp(nom, email, password) {
@@ -207,8 +211,9 @@ export async function signOut() {
 }
 
 export function saveLocalSession(user) {
-  session = user?.remote ? { ...readSession(), ...user } : null;
-  localStorage.setItem(SESSION_KEY, JSON.stringify(user));
+  const savedUser = user?.remote ? { ...readSession(), ...user } : user;
+  session = user?.remote ? savedUser : null;
+  localStorage.setItem(SESSION_KEY, JSON.stringify(savedUser));
 }
 
 export function clearLocalSession() {

@@ -1,9 +1,22 @@
 // Couche locale isolée, prête à devenir asynchrone lors du branchement Supabase.
 import { authRequest, restRequest, saveLocalSession, clearLocalSession, signIn, signUp, supabaseConfigured, supabaseConfigurationError, getFriendlyErrorMessage, getTechnicalErrorMessage } from './supabase.js';
+import {
+  LOCAL_ROLE_SCOPE, LOCAL_SYSTEM_POSTES, PERMISSION_CATALOG,
+  localPermissionsForRole, localScopeForRole
+} from './permissions.js';
 const KEY = 'kc_db_local';
 const LEGACY_KEYS = ['kc_db_v1'];
 const SESSION_KEY = 'kc_user';
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
+
+const localPostes = LOCAL_SYSTEM_POSTES.map(poste => ({
+  ...poste, description: '', createdAt: new Date(0).toISOString()
+}));
+const localPostePermissions = LOCAL_SYSTEM_POSTES.flatMap(poste =>
+  localPermissionsForRole(poste.role).map(permissionKey => ({
+    posteId: poste.id, permissionKey
+  }))
+);
 
 const seed = () => ({
   schemaVersion: SCHEMA_VERSION,
@@ -13,6 +26,9 @@ const seed = () => ({
     { id: 'u2', login: 'caisse', pass: 'caisse123', nom: 'Caissier', role: 'caissier' },
     { id: 'u3', login: 'agent', pass: 'agent123', nom: 'Agent', role: 'agent' }
   ],
+  permissions: PERMISSION_CATALOG,
+  postes: localPostes,
+  postePermissions: localPostePermissions,
   clients: [], colis: [], conteneurs: [], colisEvents: [], docs: [], activity: [], closures: [],
   settings: {
     prixCbm: 300000, nextRecu: 2167, nextDevis: 1, freeDays: 3, storageRate: 0,
@@ -27,13 +43,37 @@ function migrate(raw) {
   const savedSettings = data.settings || {};
   const settingsDirty = Boolean(data.settingsDirty) || ['prixCbm', 'freeDays', 'storageRate', 'whatsappTemplate', 'logo']
     .some(key => savedSettings[key] !== undefined && savedSettings[key] !== base.settings[key]);
+  const postes = Array.isArray(data.postes) ? data.postes : localPostes;
+  const postePermissions = Array.isArray(data.postePermissions) ? data.postePermissions : localPostePermissions;
+  const permissions = Array.isArray(data.permissions) ? data.permissions : PERMISSION_CATALOG;
+  const savedUsers = Array.isArray(data.users) ? data.users : base.users;
+  const users = savedUsers.map(user => {
+    if (user.remote) return user;
+    const poste = postes.find(item => item.id === user.posteId || item.role === user.role)
+      || LOCAL_SYSTEM_POSTES.find(item => item.role === user.role);
+    const permissionKeys = postePermissions
+      .filter(item => item.posteId === poste?.id)
+      .map(item => item.permissionKey);
+    return {
+      ...user,
+      posteId: poste?.id || '',
+      posteName: poste?.nom || '',
+      portee: poste?.portee || LOCAL_ROLE_SCOPE[user.role] || 'tout',
+      permissions: poste?.code === 'admin'
+        ? permissions.map(item => item.key)
+        : permissionKeys.length ? permissionKeys : localPermissionsForRole(user.role)
+    };
+  });
   return {
     ...base,
     ...data,
     schemaVersion: SCHEMA_VERSION,
     localUsers: Array.isArray(data.localUsers) ? data.localUsers :
       (Array.isArray(data.users) ? data.users : base.users),
-    users: Array.isArray(data.users) ? data.users : base.users,
+    users,
+    permissions,
+    postes,
+    postePermissions,
     clients: Array.isArray(data.clients) ? data.clients : [],
     colis: Array.isArray(data.colis) ? data.colis.map(c => ({
       ...c, transport: ['maritime', 'aerien'].includes(c.transport) ? c.transport : ''
@@ -84,26 +124,84 @@ export const addActivity = (data, user, action, item) => {
 };
 export const isSupabaseConfigured = () => supabaseConfigured;
 export const getSupabaseConfigurationError = () => supabaseConfigurationError;
+const enrichRemoteProfiles = (profiles, postes, postePermissions, permissions) => {
+  const posteById = new Map(postes.map(poste => [poste.id, poste]));
+  const permissionsByPoste = new Map();
+  for (const assignment of postePermissions) {
+    if (!permissionsByPoste.has(assignment.poste_id)) permissionsByPoste.set(assignment.poste_id, []);
+    permissionsByPoste.get(assignment.poste_id).push(assignment.permission_key);
+  }
+  const allKeys = permissions.map(permission => permission.key);
+  return profiles.map(profile => {
+    const poste = posteById.get(profile.poste_id);
+    const permissionKeys = poste?.code === 'admin'
+      ? allKeys : permissionsByPoste.get(profile.poste_id) || [];
+    return {
+      ...profile,
+      id: profile.id, nom: profile.nom || profile.email, login: profile.email || '',
+      email: profile.email || '', role: profile.role, status: profile.status,
+      posteId: profile.poste_id || '', posteName: poste?.nom || '',
+      portee: poste?.portee || 'tout', permissions: permissionKeys, remote: true
+    };
+  });
+};
+
+async function loadRemotePosteData() {
+  const [permissions, postes, postePermissions] = await Promise.all([
+    restRequest('permissions', { query: '?select=key,libelle,groupe&order=groupe.asc,libelle.asc' }),
+    restRequest('postes', { query: '?select=id,code,nom,description,systeme,portee,created_at&order=nom.asc' }),
+    restRequest('poste_permissions', { query: '?select=poste_id,permission_key' })
+  ]);
+  return { permissions, postes, postePermissions };
+}
+
 export async function authenticate(login, password, localUsers) {
-  if (supabaseConfigured) return signIn(login, password);
+  if (supabaseConfigured) {
+    const signedIn = await signIn(login, password);
+    if (!signedIn) return null;
+    const posteData = await loadRemotePosteData();
+    return enrichRemoteProfiles([{
+      ...signedIn, email: signedIn.email, poste_id: signedIn.posteId
+    }], posteData.postes, posteData.postePermissions, posteData.permissions)[0];
+  }
   const found = localUsers.find(user => user.login === login && user.pass === password);
-  return found ? { id: found.id, nom: found.nom, role: found.role, remote: false } : null;
+  if (!found) return null;
+  const data = load();
+  const profile = data.users.find(user => user.id === found.id) || found;
+  if (profile.status === 'disabled') throw new Error("Ce compte a été désactivé. Contactez l'administrateur.");
+  const poste = data.postes.find(item => item.id === profile.posteId)
+    || localPostes.find(item => item.role === profile.role);
+  return {
+    id: found.id, nom: profile.nom || found.nom, role: profile.role || found.role, remote: false,
+    posteId: poste?.id || '', posteName: poste?.nom || '',
+    portee: profile.portee || poste?.portee || localScopeForRole(found.role),
+    permissions: profile.permissions || localPermissionsForRole(found.role)
+  };
+}
+export async function loadRemoteProfile(profileId) {
+  if (!supabaseConfigured) return null;
+  const [profile] = await restRequest('profiles', {
+    query: '?select=id,nom,email,role,status,poste_id&id=eq.' + encodeURIComponent(profileId)
+  });
+  if (!profile || profile.status !== 'active') return profile || null;
+  const posteData = await loadRemotePosteData();
+  return enrichRemoteProfiles([profile], posteData.postes, posteData.postePermissions, posteData.permissions)[0];
 }
 export async function registerRemoteUser(nom, email, password) {
   return signUp(nom.trim(), email.trim().toLowerCase(), password);
 }
-export async function reviewRemoteRegistration(profileId, { approve, role }) {
-  if (!supabaseConfigured) throw new Error('La validation des inscriptions nécessite Supabase.');
-  if (approve && !['admin', 'secretaire', 'caissier', 'agent', 'agent_maritime', 'agent_aerien', 'magasinier'].includes(role)) throw new Error('Rôle invalide.');
+export async function reviewRemoteRegistration(profileId, { approve, posteId }) {
+  if (!supabaseConfigured) throw new Error('Cette action est indisponible.');
+  if (approve && (!posteId || typeof posteId !== 'string')) throw new Error('Choisissez un poste.');
   const reviewer = loadSession();
-  if (!reviewer?.remote) throw new Error('Connectez-vous avec un compte Supabase autorisé.');
+  if (!reviewer?.remote) throw new Error('Connectez-vous avec un compte autorisé.');
   const [profile] = await restRequest('profiles', {
     method: 'PATCH',
     query: '?id=eq.' + encodeURIComponent(profileId) + '&status=eq.pending',
     prefer: 'return=representation',
     body: {
       status: approve ? 'active' : 'rejected',
-      ...(approve ? { role } : {}),
+      ...(approve ? { poste_id: posteId } : {}),
       reviewed_by: reviewer.id,
       reviewed_at: new Date().toISOString()
     }
@@ -113,13 +211,43 @@ export async function reviewRemoteRegistration(profileId, { approve, role }) {
 }
 export async function loadPendingRegistrations() {
   if (!supabaseConfigured) return [];
-  const profiles = await restRequest('profiles', {
-    query: '?select=id,nom,email,role,status&status=eq.pending&order=nom.asc'
+  const [profiles, posteData] = await Promise.all([
+    restRequest('profiles', { query: '?select=id,nom,email,role,status,poste_id&status=eq.pending&order=nom.asc' }),
+    loadRemotePosteData()
+  ]);
+  return enrichRemoteProfiles(profiles, posteData.postes, posteData.postePermissions, posteData.permissions);
+}
+export async function updateRemoteProfile(profileId, values) {
+  const [profile] = await restRequest('profiles', {
+    method: 'PATCH',
+    query: '?id=eq.' + encodeURIComponent(profileId),
+    prefer: 'return=representation',
+    body: values
   });
-  return profiles.map(profile => ({
-    id: profile.id, nom: profile.nom || profile.email, login: profile.email || '',
-    role: profile.role, status: profile.status, remote: true
-  }));
+  if (!profile) throw new Error('La modification du compte n’a pas été enregistrée.');
+  return profile;
+}
+export async function saveRemotePostePermissions(posteId, permissionKeys) {
+  return restRequest('rpc/save_poste_permissions', {
+    method: 'POST',
+    body: { p_poste_id: posteId, p_permission_keys: permissionKeys }
+  });
+}
+export async function saveRemotePoste(poste) {
+  const { id, ...values } = poste;
+  const records = await restRequest('postes', {
+    method: id ? 'PATCH' : 'POST',
+    query: id ? '?id=eq.' + encodeURIComponent(id) : '',
+    prefer: 'return=representation',
+    body: values
+  });
+  if (!records?.[0]) throw new Error('Le poste n’a pas été enregistré.');
+  return records[0];
+}
+export async function deleteRemotePoste(posteId) {
+  await restRequest('postes', {
+    method: 'DELETE', query: '?id=eq.' + encodeURIComponent(posteId)
+  });
 }
 export async function logout() {
   if (supabaseConfigured) {
@@ -130,8 +258,14 @@ export async function logout() {
 
 export async function loadRemoteData(localData) {
   if (!supabaseConfigured) return localData;
-  const [profiles, clients, parcels, docs, activity, closures, settings, containers, parcelEvents, containerSummaries] = await Promise.all([
-    restRequest('profiles', { query: '?select=id,nom,email,role,status' }),
+  const sessionUser = loadSession();
+  const canManageUsers = !Array.isArray(sessionUser?.permissions)
+    || sessionUser.permissions.includes('utilisateurs.gerer');
+  const profileQuery = canManageUsers
+    ? '?select=id,nom,email,role,status,poste_id'
+    : '?select=id,nom,email,role,status,poste_id&id=eq.' + encodeURIComponent(sessionUser?.id || '');
+  const [profiles, clients, parcels, docs, activity, closures, settings, containers, parcelEvents, containerSummaries, posteData] = await Promise.all([
+    restRequest('profiles', { query: profileQuery }),
     restRequest('clients', { query: '?select=*' }),
     restRequest('colis', { query: '?select=*' }),
     restRequest('docs', { query: '?select=*,profiles!docs_par_fkey(nom)' }),
@@ -140,7 +274,8 @@ export async function loadRemoteData(localData) {
     restRequest('settings', { query: '?select=data&id=eq.global' }),
     restRequest('conteneurs', { query: '?select=*' }),
     restRequest('colis_events', { query: '?select=*&order=created_at.desc' }),
-    restRequest('conteneurs_resume', { query: '?select=conteneur_id,nb_colis,poids_total_kg,cbm_total' })
+    restRequest('conteneurs_resume', { query: '?select=conteneur_id,nb_colis,poids_total_kg,cbm_total' }),
+    loadRemotePosteData()
   ]);
   const clientById = new Map(clients.map(client => [client.id, client]));
   const parcelById = new Map(parcels.map(parcel => [parcel.id, parcel]));
@@ -149,7 +284,15 @@ export async function loadRemoteData(localData) {
   return migrate({
     ...localData,
     localUsers: localData.localUsers,
-    users: profiles.map(profile => ({ id: profile.id, nom: profile.nom || profile.email, login: profile.email || '', role: profile.role, status: profile.status || 'active', remote: true })),
+    users: enrichRemoteProfiles(profiles, posteData.postes, posteData.postePermissions, posteData.permissions),
+    permissions: posteData.permissions,
+    postes: posteData.postes.map(poste => ({
+      id: poste.id, code: poste.code || '', nom: poste.nom, description: poste.description || '',
+      systeme: !!poste.systeme, portee: poste.portee || 'tout', remote: true
+    })),
+    postePermissions: posteData.postePermissions.map(item => ({
+      posteId: item.poste_id, permissionKey: item.permission_key
+    })),
     clients: clients.map(c => ({ id: c.local_id || c.id, remoteId: c.id, nom: c.nom, tel: c.tel })),
     colis: parcels.map(c => {
       const client = clientById.get(c.client_id);
@@ -461,7 +604,7 @@ export async function syncAll(data, { syncSettings = true } = {}) {
     });
   });
 
-  if (syncSettings && data.settingsDirty && sessionUser?.role === 'admin') {
+  if (syncSettings && data.settingsDirty && sessionUser?.permissions?.includes('reglages.modifier')) {
     const settingsSynced = await runStep('settings', async () => {
       await restRequest('settings', {
         method: 'POST', query: '?on_conflict=id',

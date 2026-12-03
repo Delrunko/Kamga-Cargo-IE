@@ -1,21 +1,12 @@
 import { useState, useEffect, useRef } from 'react';
-import { load, save, uid, syncAll, addActivity, loadSession, saveSession, clearSession, authenticate, registerRemoteUser, reviewRemoteRegistration, loadPendingRegistrations, isSupabaseConfigured, getSupabaseConfigurationError, loadRemoteData, nextRemoteNumber, logout } from './db.js';
-import { getFriendlyErrorMessage, getTechnicalErrorMessage } from './supabase.js';
+import { load, save, uid, syncAll, addActivity, loadSession, saveSession, clearSession, authenticate, registerRemoteUser, reviewRemoteRegistration, loadPendingRegistrations, isSupabaseConfigured, getSupabaseConfigurationError, loadRemoteData, loadRemoteProfile, nextRemoteNumber, logout, saveRemotePoste, saveRemotePostePermissions, deleteRemotePoste, updateRemoteProfile } from './db.js';
+import { getFriendlyErrorMessage } from './supabase.js';
 import { Recu, Devis, printDoc, fmt, dt } from './Docs.jsx';
 import { fx, reduce } from './fx.js';
 import { exportCsv } from './exports.js';
 import { bluetoothAvailable, connectPrinter, printReceiptBluetooth, bytesAsHex } from './bluetooth.js';
 import { trackingUrl } from './qr.js';
 
-const PERM = {
-  admin: ['dash', 'colis', 'devis', 'recu', 'users', 'caisse', 'journal', 'clients', 'reports', 'conteneurs'],
-  secretaire: ['dash', 'colis', 'devis', 'recu', 'users', 'caisse', 'journal', 'clients', 'reports', 'conteneurs'],
-  caissier: ['colis', 'devis', 'recu', 'caisse', 'clients'],
-  agent: ['colis', 'devis', 'clients'],
-  agent_maritime: ['colis', 'devis', 'clients', 'conteneurs'],
-  agent_aerien: ['colis', 'devis', 'clients', 'conteneurs'],
-  magasinier: ['colis', 'clients', 'conteneurs']
-};
 const TRANSPORTS = { maritime: 'Maritime', aerien: 'Aérien' };
 const CONTAINER_STATUSES = [
   { value: 'chargement', label: 'Chargement' },
@@ -25,13 +16,8 @@ const CONTAINER_STATUSES = [
 ];
 const EVENT_LABELS = { affecte: 'Affecté', depart: 'Parti', arrivee: 'Arrivé', decharge: 'Déchargé', statut: 'Statut modifié', note: 'Note' };
 const MEASURE = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 });
-const ROLE_LABELS = {
-  admin: 'Administrateur', secretaire: 'Secrétaire', caissier: 'Caissier',
-  agent: 'Agent local', agent_maritime: 'Agent maritime', agent_aerien: 'Agent aérien',
-  magasinier: 'Magasinier'
-};
-const TITLES = { dash: 'Tableau de bord', colis: 'Colis', docs: 'Documents', users: 'Administration', caisse: 'Clôture de caisse', journal: 'Journal d’activité', clients: 'Clients', reports: 'Rapports', conteneurs: 'Conteneurs' };
-const ICON = { dash: '▣', colis: '▤', docs: '▥', users: '⚙', caisse: '€', journal: '≡', clients: '♙', reports: '▥', conteneurs: '▦' };
+const TITLES = { dash: 'Tableau de bord', colis: 'Colis', docs: 'Documents', users: 'Utilisateurs', postes: 'Postes', caisse: 'Clôture de caisse', journal: 'Journal d’activité', clients: 'Clients', reports: 'Rapports', conteneurs: 'Conteneurs' };
+const ICON = { dash: '▣', colis: '▤', docs: '▥', users: '♙', postes: '⚙', caisse: '€', journal: '≡', clients: '♙', reports: '▥', conteneurs: '▦' };
 const today = () => {
   const d = new Date();
   return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
@@ -72,7 +58,7 @@ function Login({ users, onLogin, onSignUp, remote }) {
     try {
       if (mode === 'signup') {
         await onSignUp(nom, l, p);
-        setNotice('Demande envoyée. Votre compte sera accessible après validation par l’administrateur ou la secrétaire.');
+        setNotice('Demande envoyée. Votre compte sera accessible après validation par l’administrateur.');
         setMode('login'); setP(''); setErr('');
         return;
       }
@@ -162,10 +148,13 @@ export default function App() {
   const [user, setUser] = useState(loadSession);
   const [tab, setTab] = useState('colis'), [view, setView] = useState(null), [ticket, setTicket] = useState(false);
   const [q, setQ] = useState(''), [open, setOpen] = useState(false), [toast, setToast] = useState('');
-  const [approvalRoles, setApprovalRoles] = useState({});
+  const [approvalPostes, setApprovalPostes] = useState({});
+  const [selectedPosteId, setSelectedPosteId] = useState('');
+  const [postePermissionDraft, setPostePermissionDraft] = useState([]);
+  const [posteError, setPosteError] = useState('');
+  const [userEdits, setUserEdits] = useState({});
   const [pendingRegistrations, setPendingRegistrations] = useState([]);
   const [registrationError, setRegistrationError] = useState('');
-  const [technicalDetails, setTechnicalDetails] = useState('');
   const [selectedContainerId, setSelectedContainerId] = useState('');
   const [containerStatusFilter, setContainerStatusFilter] = useState('');
   const [showContainerForm, setShowContainerForm] = useState(false);
@@ -179,12 +168,27 @@ export default function App() {
   const [reportPeriod, setReportPeriod] = useState('jour'), [printClosureId, setPrintClosureId] = useState('');
   const [remoteState, setRemoteState] = useState(() => isSupabaseConfigured() && loadSession()?.remote ? 'loading' : 'local');
   const mainRef = useRef();
-  const reportError = (context, error, details) => {
+  const reportError = (context, error) => {
     console.error(context, error);
-    setTechnicalDetails(details || getTechnicalErrorMessage(error));
     return getFriendlyErrorMessage(error);
   };
   useEffect(() => { if (!d.loadError) save(d); }, [d]);
+  useEffect(() => {
+    if (!user || user.remote || Array.isArray(user.permissions)) return;
+    const storedUser = d.users.find(profile => profile.id === user.id);
+    if (!storedUser) return;
+    const hydratedUser = {
+      ...user, nom: storedUser.nom, role: storedUser.role, posteId: storedUser.posteId,
+      posteName: storedUser.posteName, portee: storedUser.portee, permissions: storedUser.permissions
+    };
+    saveSession(hydratedUser);
+    setUser(hydratedUser);
+  }, [user?.id, user?.remote, user?.permissions, d.users]);
+  useEffect(() => {
+    const assigned = d.postePermissions.filter(item => item.posteId === selectedPosteId)
+      .map(item => item.permissionKey);
+    setPostePermissionDraft(assigned);
+  }, [selectedPosteId, d.postePermissions]);
   useEffect(() => {
     const updateRoute = () => setTrackingRef(trackingFromHash());
     window.addEventListener('hashchange', updateRoute);
@@ -196,15 +200,31 @@ export default function App() {
     setRemoteState('loading');
     (async () => {
       try {
+        const currentProfile = await loadRemoteProfile(user.id);
+        if (!currentProfile || currentProfile.status !== 'active') {
+          try { await logout(); } catch (error) { console.error('Déconnexion du compte non actif impossible.', error); }
+          clearSession();
+          if (active) {
+            setUser(null);
+            setRemoteState('local');
+          }
+          return;
+        }
+        saveSession(currentProfile);
+        if (active) setUser(currentProfile);
         const result = await syncAll(d);
         if (!result.ok) {
           const error = new Error(result.msg);
-          error.technicalMessage = result.technicalDetails;
           throw error;
         }
         const remoteData = await loadRemoteData(d);
         if (active) {
           setD(remoteData);
+          const currentProfile = remoteData.users.find(profile => profile.id === user.id);
+          if (currentProfile) {
+            saveSession(currentProfile);
+            setUser(currentProfile);
+          }
           setPendingRegistrations(remoteData.users.filter(profile => profile.status === 'pending'));
           setRemoteState('connected');
         }
@@ -217,7 +237,7 @@ export default function App() {
   }, [user?.id]);
   const upd = f => setD(prev => { const next = structuredClone(prev); f(next); return next; });
   useEffect(() => {
-    if (!user?.remote || !['admin', 'secretaire'].includes(user.role)) {
+    if (!user?.remote || !user.permissions?.includes('utilisateurs.gerer')) {
       setPendingRegistrations([]);
       return;
     }
@@ -247,7 +267,7 @@ export default function App() {
       clearInterval(timer);
       document.removeEventListener('visibilitychange', refreshRequests);
     };
-  }, [user?.id, user?.role]);
+  }, [user?.id, user?.permissions]);
 
   useEffect(() => {
     if (!user || !mainRef.current) return;
@@ -273,9 +293,9 @@ export default function App() {
         {shipment.dateArrivee && <p>Arrivé le {dt(shipment.dateArrivee)}</p>}</section> : <p className="card">Aucun colis trouvé pour cette référence.</p>}
       <a href="#">Retour à l’application</a></div>;
   }
-  const supabaseConfigError = getSupabaseConfigurationError();
-  if (supabaseConfigError) return <main className="storage-error" role="alert">
-    <h1>Connexion indisponible</h1><p>{supabaseConfigError}</p>
+  const configurationError = getSupabaseConfigurationError();
+  if (configurationError) return <main className="storage-error" role="alert">
+    <h1>Connexion indisponible</h1><p>{configurationError}</p>
     <p>Vos données restent conservées sur cet appareil.</p>
   </main>;
   if (!user || (isSupabaseConfigured() && !user.remote)) return <Login users={d.users} remote={isSupabaseConfigured()} onLogin={async (login, password) => {
@@ -291,42 +311,169 @@ export default function App() {
       setRemoteState('loading');
     }
     upd(n => addActivity(n, signedIn, 'Connexion', 'Session ouverte'));
-    saveSession(signedIn); setUser(signedIn); setTab(['admin', 'secretaire'].includes(signedIn.role) ? 'dash' : 'colis');
+    saveSession(signedIn); setUser(signedIn); setTab(signedIn.permissions?.includes('tableau.voir') ? 'dash' : 'colis');
     return signedIn;
   }} onSignUp={registerRemoteUser}/>;
   if (user?.remote && remoteState === 'loading') return <main className="remote-loading" role="status" aria-live="polite">
     <div className="sync-spinner" aria-hidden="true"/><h1>Chargement de vos données…</h1>
     <p>Veuillez patienter.</p>
   </main>;
-  const can = a => PERM[user.role].includes(a);
-  const parcelMode = user.role === 'agent_maritime' ? 'maritime' : user.role === 'agent_aerien' ? 'aerien' : '';
+  const can = permission => Array.isArray(user.permissions) && user.permissions.includes(permission);
+  const parcelMode = ['maritime', 'aerien'].includes(user.portee) ? user.portee : '';
+  const isStorekeeper = user.portee === 'magasinier';
+  const isAdmin = can('postes.gerer');
   const canSeeParcel = parcel => !parcelMode || !parcel.transport || parcel.transport === parcelMode;
   const canOperateParcel = parcel => !parcelMode || parcel.transport === parcelMode;
-  const canChangeParcel = parcel => user.role === 'magasinier' || (can('colis') && canOperateParcel(parcel));
-  const canEditParcel = parcel => user.role !== 'magasinier' && can('colis') && canSeeParcel(parcel)
+  const canChangeParcel = parcel => (can('colis.statut') || can('colis.modifier')) && canOperateParcel(parcel);
+  const canEditParcel = parcel => can('colis.modifier') && canSeeParcel(parcel)
     && canOperateParcel(parcel) && !hasReceipt(parcel);
   const hasReceipt = c => d.docs.some(x => x.type === 'recu' && x.colisId === c.id);
   const reviewRegistration = async (profile, approve) => {
-    const role = approvalRoles[profile.id] || 'agent';
+    if (!isAdmin) return;
+    const posteId = approvalPostes[profile.id] || '';
     const action = approve ? 'Valider' : 'Refuser';
+    if (approve && !posteId) { setToast('Choisissez un poste avant de valider.'); return; }
     if (!window.confirm(action + ' la demande de compte de ' + profile.nom + ' ?')) return;
     try {
-      await reviewRemoteRegistration(profile.id, { approve, role });
+      await reviewRemoteRegistration(profile.id, { approve, posteId });
       setPendingRegistrations(prev => prev.filter(item => item.id !== profile.id));
       upd(n => {
         const target = n.users.find(item => item.id === profile.id);
-        if (target) { target.status = approve ? 'active' : 'rejected'; if (approve) target.role = role; }
+        const poste = n.postes.find(item => item.id === posteId);
+        if (target) {
+          target.status = approve ? 'active' : 'rejected';
+          if (approve && poste) {
+            target.posteId = poste.id; target.posteName = poste.nom;
+          }
+        }
         addActivity(n, user, approve ? 'Validation' : 'Refus', 'Compte ' + profile.login);
       });
       setToast(approve ? 'Compte activé' : 'Demande refusée');
     } catch (error) { alert('Impossible de traiter cette demande. ' + reportError('Traitement de demande impossible.', error)); }
+  };
+  const saveUserChanges = async profile => {
+    if (!isAdmin) return;
+    const draft = userEdits[profile.id] || {};
+    const posteId = draft.posteId ?? profile.posteId;
+    const nom = String(draft.nom ?? profile.nom).trim();
+    if (!nom) { setToast('Le nom est obligatoire.'); return; }
+    if (!posteId || !d.postes.some(poste => poste.id === posteId)) {
+      setToast('Choisissez un poste valide.'); return;
+    }
+    if (!window.confirm('Enregistrer les modifications du compte de ' + profile.nom + ' ?')) return;
+    try {
+      if (profile.remote) await updateRemoteProfile(profile.id, { nom, poste_id: posteId || null });
+      const poste = d.postes.find(item => item.id === posteId);
+      const permissions = poste
+        ? d.postePermissions.filter(item => item.posteId === poste.id).map(item => item.permissionKey)
+        : [];
+      upd(data => {
+        const target = data.users.find(item => item.id === profile.id);
+        if (!target) return;
+        Object.assign(target, { nom, posteId, posteName: poste?.nom || '' });
+        target.permissions = permissions;
+        addActivity(data, user, 'Modification', 'Compte ' + profile.login);
+      });
+      if (profile.id === user.id && poste) {
+        const updatedUser = {
+          ...user, nom, posteId, posteName: poste.nom,
+          portee: poste.portee || 'tout', permissions
+        };
+        saveSession(updatedUser);
+        setUser(updatedUser);
+      }
+      setUserEdits(prev => { const next = { ...prev }; delete next[profile.id]; return next; });
+      setToast('Compte mis à jour');
+    } catch (error) { alert('Impossible de modifier ce compte. ' + reportError('Modification de compte impossible.', error)); }
+  };
+  const toggleUserStatus = async profile => {
+    if (!isAdmin || profile.id === user.id) return;
+    const status = profile.status === 'disabled' ? 'active' : 'disabled';
+    const assignedPosteId = userEdits[profile.id]?.posteId ?? profile.posteId;
+    if (status === 'active' && !assignedPosteId) { setToast('Attribuez un poste avant de réactiver ce compte.'); return; }
+    const action = status === 'disabled' ? 'Désactiver' : 'Réactiver';
+    if (!window.confirm(action + ' le compte de ' + profile.nom + ' ?')) return;
+    try {
+      if (profile.remote) await updateRemoteProfile(profile.id, { status });
+      upd(data => {
+        const target = data.users.find(item => item.id === profile.id);
+        if (target) target.status = status;
+        addActivity(data, user, 'Modification', 'Statut du compte ' + profile.login);
+      });
+      setToast(status === 'disabled' ? 'Compte désactivé' : 'Compte réactivé');
+    } catch (error) { alert('Impossible de modifier le statut du compte. ' + reportError('Modification du statut impossible.', error)); }
+  };
+  const savePoste = async event => {
+    if (!isAdmin) return;
+    event.preventDefault();
+    const form = event.currentTarget;
+    const values = Object.fromEntries(new FormData(form));
+    const name = String(values.nom || '').trim();
+    if (!name) { setPosteError('Le nom du poste est obligatoire.'); return; }
+    const existing = d.postes.find(item => item.id === selectedPosteId);
+    if (d.postes.some(item => item.id !== existing?.id && item.nom.trim().toLowerCase() === name.toLowerCase())) {
+      setPosteError('Un poste porte déjà ce nom.'); return;
+    }
+    const poste = { id: existing?.id, nom: name, description: String(values.description || '').trim(), portee: values.portee || 'tout' };
+    if (!window.confirm((existing ? 'Enregistrer les modifications du poste ' : 'Créer le poste ') + name + ' ?')) return;
+    try {
+      const saved = user.remote ? await saveRemotePoste(poste) : { ...poste, id: poste.id || uid(), systeme: false };
+      upd(data => {
+        const index = data.postes.findIndex(item => item.id === saved.id);
+        if (index >= 0) data.postes[index] = { ...data.postes[index], ...saved };
+        else data.postes.push({ ...saved, systeme: false });
+        addActivity(data, user, existing ? 'Modification' : 'Création', 'Poste ' + name);
+      });
+      setSelectedPosteId(saved.id);
+      setPosteError('');
+      setToast('Poste enregistré');
+      form.reset();
+    } catch (error) { setPosteError(reportError('Enregistrement du poste impossible.', error)); }
+  };
+  const savePostePermissionsAction = async () => {
+    if (!isAdmin) return;
+    const poste = d.postes.find(item => item.id === selectedPosteId);
+    if (!poste) return;
+    const selected = postePermissionDraft;
+    if (poste.code !== 'admin' && selected.includes('postes.gerer')) {
+      setPosteError('La gestion des postes est réservée à l’administrateur.');
+      return;
+    }
+    if (!window.confirm('Enregistrer les fonctions du poste ' + poste.nom + ' ?')) return;
+    try {
+      if (user.remote) await saveRemotePostePermissions(poste.id, selected);
+      upd(data => {
+        data.postePermissions = data.postePermissions.filter(item => item.posteId !== poste.id)
+          .concat(selected.map(permissionKey => ({ posteId: poste.id, permissionKey })));
+        for (const profile of data.users) if (profile.posteId === poste.id) {
+          profile.permissions = selected;
+        }
+        addActivity(data, user, 'Modification', 'Fonctions du poste ' + poste.nom);
+      });
+      setToast('Fonctions enregistrées');
+    } catch (error) { setPosteError(reportError('Enregistrement des fonctions impossible.', error)); }
+  };
+  const deletePoste = async poste => {
+    if (!isAdmin) return;
+    const assigned = d.users.some(profile => profile.posteId === poste.id);
+    if (poste.systeme || assigned) { setToast(poste.systeme ? 'Un poste système ne peut pas être supprimé.' : 'Ce poste est encore attribué à un compte.'); return; }
+    if (!window.confirm('Supprimer le poste ' + poste.nom + ' ? Cette action est définitive.')) return;
+    try {
+      if (user.remote) await deleteRemotePoste(poste.id);
+      upd(data => {
+        data.postes = data.postes.filter(item => item.id !== poste.id);
+        data.postePermissions = data.postePermissions.filter(item => item.posteId !== poste.id);
+        addActivity(data, user, 'Suppression', 'Poste ' + poste.nom);
+      });
+      if (selectedPosteId === poste.id) setSelectedPosteId('');
+      setToast('Poste supprimé');
+    } catch (error) { alert('Impossible de supprimer ce poste. ' + reportError('Suppression du poste impossible.', error)); }
   };
   const synchronize = async () => {
     setRemoteState('loading');
     const result = await syncAll(d);
     if (!result.ok) {
       setRemoteState(user.remote ? 'error' : 'local');
-      setTechnicalDetails(result.technicalDetails || '');
       alert(result.msg + '\n' + pending + ' élément(s) en attente.');
       return;
     }
@@ -509,8 +656,8 @@ export default function App() {
   };
 
   const cancelDoc = doc => {
-    if (doc.type === 'recu' && user.role !== 'admin') return;
-    if (doc.type === 'devis' && !['admin', 'caissier'].includes(user.role)) return;
+    if (doc.type === 'recu' && !can('document.annuler')) return;
+    if (doc.type === 'devis' && !can('devis.annuler')) return;
     if (!window.confirm('Confirmer l’annulation du document ' + doc.numero + ' ? Le numéro sera conservé.')) return;
     const reason = window.prompt('Motif obligatoire de l’annulation :');
     if (!reason || !reason.trim()) { alert('Le motif est obligatoire.'); return; }
@@ -598,8 +745,13 @@ export default function App() {
     } catch (error) { setPrinterMessage(reportError('Impression impossible.', error) + ' Utilisez « Imprimer / Enregistrer en PDF ».'); }
   };
 
-  const tabs = ['dash', 'colis', 'docs', 'clients', 'caisse', 'reports', 'journal', 'users', 'conteneurs']
-    .filter(k => k === 'docs' ? can('devis') || can('recu') : can(k));
+  const tabPermissions = {
+    dash: 'tableau.voir', colis: 'colis.lire', clients: 'client.lire',
+    caisse: 'cloture.lire', reports: 'rapports.voir', journal: 'journal.voir',
+    users: 'utilisateurs.gerer', postes: 'postes.gerer', conteneurs: 'conteneur.lire'
+  };
+  const tabs = ['dash', 'colis', 'docs', 'clients', 'caisse', 'reports', 'journal', 'users', 'postes', 'conteneurs']
+    .filter(k => k === 'docs' ? can('devis.voir') || can('recu.voir') : can(tabPermissions[k]));
   const list = d.colis.filter(c => canSeeParcel(c) && (c.ref + c.nom + c.tel).toLowerCase().includes(q.toLowerCase())
     && (!filters.from || (c.creeLe || c.arrivee || '') >= filters.from)
     && (!filters.to || (c.creeLe || c.arrivee || '') <= filters.to)
@@ -641,8 +793,8 @@ export default function App() {
       cbmTotal: parcels.reduce((sum, parcel) => sum + Number(parcel.cbm || 0), 0)
     };
   };
-  const canManageContainers = ['admin', 'secretaire', 'agent_maritime', 'agent_aerien'].includes(user.role);
-  const filteredDocs = d.docs.filter(x => can(x.type) && canSeeParcel(d.colis.find(c => c.id === x.colisId) || {})
+  const canManageContainers = can('conteneur.creer');
+  const filteredDocs = d.docs.filter(x => can(x.type === 'devis' ? 'devis.voir' : 'recu.voir') && canSeeParcel(d.colis.find(c => c.id === x.colisId) || {})
     && (!filters.from || x.date >= filters.from) && (!filters.to || x.date <= filters.to)
     && (!filters.receipt || x.numero.toLowerCase().includes(filters.receipt.toLowerCase()))
     && (!filters.client || x.nom.toLowerCase().includes(filters.client.toLowerCase()))
@@ -685,19 +837,19 @@ export default function App() {
       <p className="nav-caption">ESPACE DE TRAVAIL</p>
       <nav className="side-nav" aria-label="Navigation principale">{tabs.map(k => <button key={k} className={tab === k ? 'on' : ''} aria-current={tab === k ? 'page' : undefined} onClick={() => setTab(k)}><span className="nav-icon">{ICON[k]}</span>{TITLES[k]}{k === 'colis' && pending > 0 && <span className="nav-count">{pending}</span>}</button>)}</nav>
       <div className="sidebar-status"><span className="status-light"/>Espace de travail<small>{pending} élément(s) à envoyer</small></div>
-      <div className="sidebar-user"><span className="avatar">{user.nom.slice(0, 1).toUpperCase()}</span><span>{user.nom}<small>{ROLE_LABELS[user.role] || user.role}</small></span></div>
+      <div className="sidebar-user"><span className="avatar">{user.nom.slice(0, 1).toUpperCase()}</span><span>{user.nom}<small>{user.posteName || 'Équipe'}</small></span></div>
     </aside>
     <div className="content"><div className="top"><div className="top-heading"><span className="top-kicker">KAMGA CARGO <i>/</i> OPÉRATIONS</span><h1>{TITLES[tab]}</h1></div>
       <div className="top-actions"><span className="today-label">{formattedToday}</span><span className={'remote-status '+remoteState}>{remoteState === 'connected' ? 'En ligne' : remoteState === 'loading' ? 'Chargement…' : remoteState === 'error' ? 'Hors ligne' : 'Mode local'} · {pending} en attente</span>
         <button className="sync-button" onClick={synchronize} disabled={remoteState === 'loading'}><span className="sync-dot"/>Mettre à jour</button>
         <button className="logout-button" aria-label="Quitter la session" title="Quitter la session" onClick={async () => { try { await logout(); } catch (error) { alert(reportError('Déconnexion impossible.', error)); } finally { clearSession(); setUser(null); } }}>↗</button></div></div>
       <main ref={mainRef}>
-        {tab === 'dash' && can('dash') && <>
+        {tab === 'dash' && can('tableau.voir') && <>
           <section className="dash-hero rise">
             <div className="hero-copy"><p className="eyebrow"><span className="eyebrow-line"/>VOTRE COCKPIT LOGISTIQUE</p>
               <h2>Bonjour, {user.nom.split(' ')[0]}<span>.</span></h2>
               <p>Gardez le cap sur chaque expédition. Voici l’essentiel de vos opérations aujourd’hui.</p>
-              <div className="hero-actions">{can('colis') && <button onClick={() => { setTab('colis'); setOpen(true); setEditId(null); setSelectedClient(null); }}>＋ Nouveau colis</button>}
+              <div className="hero-actions">{can('colis.creer') && <button onClick={() => { setTab('colis'); setOpen(true); setEditId(null); setSelectedClient(null); }}>＋ Nouveau colis</button>}
                 <button className="hero-secondary" onClick={() => setTab('colis')}>Suivre les expéditions <span>↗</span></button></div>
             </div>
             <div className="hero-visual" aria-hidden="true"><div className="hero-orbit orbit-one"/><div className="hero-orbit orbit-two"/>
@@ -712,14 +864,14 @@ export default function App() {
           <div className="section-heading rise"><div><p className="eyebrow">VUE D’ENSEMBLE</p><h2>Les chiffres clés</h2></div><span className="overview-date">{formattedToday}</span></div>
           <div className="kpis"><Kpi v={jour} l="Encaissé aujourd’hui"/><Kpi v={total} l="Total encaissé"/>
             <Kpi v={creances} l="Créances à recouvrer"/><Kpi v={d.colis.length} unit="" l="Colis enregistrés"/></div>
-          {can('users') && pendingRegistrations.length > 0 && <section className="card rise" role="status">
+          {can('utilisateurs.gerer') && pendingRegistrations.length > 0 && <section className="card rise" role="status">
             <h2>{pendingRegistrations.length} demande(s) de compte en attente</h2>
             <p>{pendingRegistrations.slice(0, 3).map(profile => profile.nom).join(' · ')}
               {pendingRegistrations.length > 3 ? ' · …' : ''}</p>
             <button onClick={() => setTab('users')}>Voir et traiter les demandes</button>
             <small>Actualisation automatique toutes les 15 secondes.</small>
           </section>}
-          {can('users') && registrationError && <p className="card err" role="alert">
+          {can('utilisateurs.gerer') && registrationError && <p className="card err" role="alert">
             Impossible d’actualiser les demandes de compte. {registrationError}
           </p>}
           <div className="dash-grid">
@@ -730,7 +882,7 @@ export default function App() {
                 <span className="parcel-info"><b>{c.ref} <small>{c.nom}</small></b><small>{c.cartons} carton(s) · {c.cbm} CBM</small></span>
                 <span className={'parcel-status ' + (c.statut === 'Arrivé' ? 'arrived' : c.statut === 'Retiré' ? 'picked' : '')}><i/>{c.statut}</span>
                 <span className="parcel-balance">{fmt(reste(c))}<small>FCFA à régler</small></span><span className="parcel-arrow">→</span>
-              </button>)}</div> : <div className="dash-empty"><span>↗</span><b>Tout commence ici</b><p>Enregistrez votre premier colis pour suivre son parcours.</p>{can('colis') && <button onClick={() => { setTab('colis'); setOpen(true); }}>Créer un colis</button>}</div>}
+              </button>)}</div> : <div className="dash-empty"><span>↗</span><b>Tout commence ici</b><p>Enregistrez votre premier colis pour suivre son parcours.</p>{can('colis.creer') && <button onClick={() => { setTab('colis'); setOpen(true); }}>Créer un colis</button>}</div>}
             </section>
             <section className="dash-panel status-panel rise"><div className="panel-heading"><div><p className="eyebrow">FLUX LOGISTIQUE</p><h2>État des colis</h2></div><span className="live-tag"><i/> EN DIRECT</span></div>
               <div className="status-total"><b>{d.colis.length}</b><span>expéditions au total</span></div>
@@ -739,7 +891,7 @@ export default function App() {
               </div>
               <div className="status-legend">{STAT.map((status, index) => <button key={status} onClick={() => { setFilters({ ...filters, status }); setTab('colis'); }}>
                 <i className={'legend-dot dot-' + index}/><span>{status}</span><b>{statusCounts[status]}</b></button>)}</div>
-              <div className="activity-mini"><div className="activity-mini-heading"><b>Activité récente</b>{can('journal') && <button onClick={() => setTab('journal')}>Journal ↗</button>}</div>
+              <div className="activity-mini"><div className="activity-mini-heading"><b>Activité récente</b>{can('journal.voir') && <button onClick={() => setTab('journal')}>Journal ↗</button>}</div>
                 {recentActivity.length ? recentActivity.map(item => <div className="activity-line" key={item.id}><span/><p><b>{item.utilisateur}</b> {item.action.toLowerCase()}<small>{item.element}</small></p></div>) : <p className="activity-empty">Les événements apparaîtront ici.</p>}</div>
             </section>
           </div>
@@ -747,12 +899,12 @@ export default function App() {
 
         {tab === 'colis' && <>
           <div className="tools rise"><input aria-label="Rechercher un colis" placeholder="Rechercher (référence, nom, téléphone)" value={q} onChange={e => setQ(e.target.value)}/>
-            {can('colis') && user.role !== 'magasinier' && <button onClick={() => { setOpen(o => !o); setEditId(null); setSelectedClient(null); }}>{open ? 'Fermer' : '+ Nouveau colis'}</button>}</div>
+            {can('colis.creer') && !isStorekeeper && <button onClick={() => { setOpen(o => !o); setEditId(null); setSelectedClient(null); }}>{open ? 'Fermer' : '+ Nouveau colis'}</button>}</div>
           <div className="filters rise"><label>Du<input aria-label="Date de début des colis" type="date" value={filters.from} onChange={e => setFilters({ ...filters, from: e.target.value })}/></label>
             <label>Au<input aria-label="Date de fin des colis" type="date" value={filters.to} onChange={e => setFilters({ ...filters, to: e.target.value })}/></label>
             <label>Statut<select value={filters.status} onChange={e => setFilters({ ...filters, status: e.target.value })}><option value="">Tous</option>{STAT.map(s => <option key={s}>{s}</option>)}</select></label>
             <label>Client<input placeholder="Nom du client" value={filters.client} onChange={e => setFilters({ ...filters, client: e.target.value })}/></label></div>
-          {open && user.role !== 'magasinier' && <Panel><form className="card grid" key={editId || 'new'} onSubmit={ev => { ev.preventDefault(); addColis(Object.fromEntries(new FormData(ev.target))); }}>
+          {open && can('colis.creer') && !isStorekeeper && <Panel><form className="card grid" key={editId || 'new'} onSubmit={ev => { ev.preventDefault(); addColis(Object.fromEntries(new FormData(ev.target))); }}>
             <input name="ref" placeholder="Référence (ex. K16)" required defaultValue={d.colis.find(x => x.id === editId)?.ref || ''}/>
             {parcelMode ? <label>Voie<input value={TRANSPORTS[parcelMode]} readOnly/><input type="hidden" name="transport" value={parcelMode}/></label> :
               <label>Voie de transport<select name="transport" required defaultValue={d.colis.find(x => x.id === editId)?.transport || ''}>
@@ -767,7 +919,7 @@ export default function App() {
             <input name="arrivee" type="date" aria-label="Arrivée probable" defaultValue={d.colis.find(x => x.id === editId)?.arrivee || ''}/>
             <button>{editId ? 'Enregistrer les modifications' : 'Enregistrer le colis'}</button>
           </form></Panel>}
-          {list.length === 0 && <p className="empty rise">{user.role === 'magasinier' ? 'Aucun colis à traiter.' : 'Aucun colis. Utilisez « Nouveau colis » pour enregistrer le premier.'}</p>}
+          {list.length === 0 && <p className="empty rise">{isStorekeeper ? 'Aucun colis à traiter.' : 'Aucun colis. Utilisez « Nouveau colis » pour enregistrer le premier.'}</p>}
           {list.map(c => <div className={'card colis rise' + (c.id === lastId ? ' fresh' : '')} key={c.id}>
             <div><b>{c.ref}</b> · {c.nom} · {c.tel}<br/>{c.cartons} carton(s) · {c.cbm} CBM · <b>{fmt(c.montant)} FCFA</b>
               {frais(c) > 0 && <> · magasinage {fmt(frais(c))} FCFA</>} · reste {fmt(reste(c))} FCFA<br/>
@@ -775,14 +927,14 @@ export default function App() {
               <ParcelJournal parcel={c} events={d.colisEvents} users={d.users} onAddNote={addParcelNote}/></div>
             <div className="acts"><select aria-label={'Statut ' + c.ref} value={c.statut} disabled={!canChangeParcel(c)} onChange={e => changeStatus(c, e.target.value)}>{STAT.map(s => <option key={s}>{s}</option>)}</select>
               {canEditParcel(c) && <button className="sec" onClick={() => { setEditId(c.id); setOpen(true); window.scrollTo({ top: 0, behavior: 'smooth' }); }}>Modifier</button>}
-              {user.role === 'admin' && c.statut === 'Arrivé' && frais(c) > remise(c) && <button className="sec" onClick={() => grantDiscount(c)}>Accorder une remise</button>}
-              {can('recu') && c.statut === 'Arrivé' && <a className="button-link" href={whatsappLink(c)} target="_blank" rel="noopener noreferrer">WhatsApp</a>}
-              {can('devis') && canOperateParcel(c) && <button className="sec" onClick={() => makeDoc(c, 'devis')}>Créer un devis</button>}
-              {can('recu') && reste(c) > 0 && <button onClick={() => makeDoc(c, 'recu')}>Encaisser (reçu)</button>}
+              {can('reglages.modifier') && c.statut === 'Arrivé' && frais(c) > remise(c) && <button className="sec" onClick={() => grantDiscount(c)}>Accorder une remise</button>}
+              {can('whatsapp.envoyer') && c.statut === 'Arrivé' && <a className="button-link" href={whatsappLink(c)} target="_blank" rel="noopener noreferrer">WhatsApp</a>}
+              {can('devis.creer') && canOperateParcel(c) && <button className="sec" onClick={() => makeDoc(c, 'devis')}>Créer un devis</button>}
+              {can('recu.creer') && reste(c) > 0 && <button onClick={() => makeDoc(c, 'recu')}>Encaisser (reçu)</button>}
             </div></div>)}
         </>}
 
-        {tab === 'conteneurs' && can('conteneurs') && <>
+        {tab === 'conteneurs' && can('conteneur.lire') && <>
           {!selectedContainer ? <>
             <div className="tools container-tools rise">
               <label>Filtrer par statut<select value={containerStatusFilter} onChange={event => setContainerStatusFilter(event.target.value)}>
@@ -848,11 +1000,11 @@ export default function App() {
               </div>
               {selectedContainer.notes && <p className="container-detail-notes">{selectedContainer.notes}</p>}
               <div className="container-status-actions">
-                {user.role !== 'magasinier' && selectedContainer.statut === 'chargement' &&
+                {!isStorekeeper && can('conteneur.statut') && selectedContainer.statut === 'chargement' &&
                   <button onClick={() => changeContainerStatus(selectedContainer, 'en_route')}>Signaler le départ</button>}
-                {selectedContainer.statut === 'en_route' &&
+                {can('conteneur.statut') && selectedContainer.statut === 'en_route' &&
                   <button onClick={() => changeContainerStatus(selectedContainer, 'arrive')}>Signaler l’arrivée</button>}
-                {selectedContainer.statut === 'arrive' &&
+                {can('conteneur.statut') && selectedContainer.statut === 'arrive' &&
                   <button onClick={() => changeContainerStatus(selectedContainer, 'decharge')}>Marquer déchargé</button>}
               </div>
             </section>
@@ -912,20 +1064,20 @@ export default function App() {
             <div><b>{x.type === 'recu' ? 'Reçu' : 'Devis'} {x.numero}</b> · {x.nom} · {dt(x.date)}{x.annule ? <strong className="err"> · ANNULÉ</strong> : ''}<br/>
               {x.ref} · {x.type === 'recu' ? 'payé ' + fmt(x.avance) + ' FCFA · ' + (x.modePaiement || '—') : 'total ' + fmt(x.montant) + ' FCFA'} · caissier : {x.par} {x.synced ? '' : '· en attente d’envoi'}</div>
             <div className="acts"><button className="sec" onClick={() => setView(x)}>Voir / imprimer</button>
-              {!x.annule && ((x.type === 'recu' && user.role === 'admin') || (x.type === 'devis' && ['admin', 'caissier'].includes(user.role))) &&
+              {!x.annule && ((x.type === 'recu' && can('document.annuler')) || (x.type === 'devis' && can('devis.annuler'))) &&
                 <button className="danger" onClick={() => cancelDoc(x)}>Annuler</button>}</div></div>)}
         </>}
 
-        {tab === 'caisse' && can('caisse') && <>
-          <form className="card grid rise" onSubmit={createClosure}><label>Date à clôturer<input type="date" value={closureDate} onChange={e => setClosureDate(e.target.value)} required/></label>
-            <label>Montant compté (FCFA)<input type="number" min="0" value={counted} onChange={e => setCounted(e.target.value)} required/></label><button>Clôturer ma caisse</button></form>
-          {d.closures.filter(x => ['admin', 'secretaire'].includes(user.role) || x.caissierId === user.id).map(x => <div className={'card rise' + (printClosureId === x.id ? ' print-closure' : '')} key={x.id}>
+        {tab === 'caisse' && can('cloture.lire') && <>
+          {can('cloture.faire') && <form className="card grid rise" onSubmit={createClosure}><label>Date à clôturer<input type="date" value={closureDate} onChange={e => setClosureDate(e.target.value)} required/></label>
+            <label>Montant compté (FCFA)<input type="number" min="0" value={counted} onChange={e => setCounted(e.target.value)} required/></label><button>Clôturer ma caisse</button></form>}
+          {d.closures.filter(x => can('cloture.tout_voir') || x.caissierId === user.id).map(x => <div className={'card rise' + (printClosureId === x.id ? ' print-closure' : '')} key={x.id}>
             <h3>Caisse du {dt(x.date)} · {x.caissier}</h3><p>{x.recus} reçu(s) · attendu {fmt(x.expected)} FCFA · compté {fmt(x.counted)} FCFA · écart <b>{fmt(x.variance)} FCFA</b></p>
             <div className="payment-totals">{PAYMENTS.map(m => <span key={m}>{m} : {fmt(x.byMode?.[m] || 0)} FCFA</span>)}</div>
             <button className="sec no-print" onClick={() => { setPrintClosureId(x.id); setTimeout(() => window.print(), 50); }}>Imprimer la fiche</button></div>)}
         </>}
 
-        {tab === 'clients' && can('clients') && <>
+        {tab === 'clients' && can('client.lire') && <>
           <div className="tools rise"><input placeholder="Rechercher un client (nom ou téléphone)" aria-label="Rechercher un client" value={q} onChange={e => setQ(e.target.value)}/>
             {selectedClient && <button className="sec" onClick={() => setSelectedClient(null)}>Retour à la liste</button>}</div>
           {!selectedClient && visibleClients.filter(c => (c.nom + c.tel).toLowerCase().includes(q.toLowerCase())).map(c => {
@@ -933,7 +1085,7 @@ export default function App() {
             return <button key={c.id} className="card client-row rise" onClick={() => setSelectedClient(c)}><b>{c.nom}</b> · {c.tel} · {parcels.length} colis · dû {fmt(parcels.reduce((s, x) => s + reste(x), 0))} FCFA</button>;
           })}
           {selectedClient && <section className="card rise"><h2>{selectedClient.nom}</h2><p>{selectedClient.tel}</p>
-            {can('colis') && user.role !== 'magasinier' && <button onClick={() => { setTab('colis'); setEditId(null); setOpen(true); }}>Nouveau colis</button>}
+            {can('colis.creer') && !isStorekeeper && <button onClick={() => { setTab('colis'); setEditId(null); setOpen(true); }}>Nouveau colis</button>}
             <h3>Colis et paiements</h3>
             {d.colis.filter(x => canSeeParcel(x) && (x.clientId === selectedClient.id || x.tel === selectedClient.tel)).map(c => <div className="history-item" key={c.id}>
               <b>{c.ref}</b> · {c.statut} · reste {fmt(reste(c))} FCFA
@@ -944,7 +1096,7 @@ export default function App() {
           {!selectedClient && visibleClients.length === 0 && <p className="empty rise">Aucun client enregistré.</p>}
         </>}
 
-        {tab === 'reports' && can('reports') && <section className="report-area rise">
+        {tab === 'reports' && can('rapports.voir') && <section className="report-area rise">
           <div className="tools no-print"><label>Période<select value={reportPeriod} onChange={e => setReportPeriod(e.target.value)}>
             <option value="jour">Aujourd’hui</option><option value="semaine">Cette semaine</option><option value="mois">Ce mois</option></select></label>
             <button className="sec" onClick={() => window.print()}>Imprimer le rapport</button></div>
@@ -961,34 +1113,57 @@ export default function App() {
             <button onClick={() => exportData('journal')}>Exporter le journal</button></div>
         </section>}
 
-        {tab === 'journal' && can('journal') && <>
+        {tab === 'journal' && can('journal.voir') && <>
           <div className="tools rise"><input type="search" placeholder="Filtrer par utilisateur, action ou élément" value={activityFilter} onChange={e => setActivityFilter(e.target.value)}/></div>
           {d.activity.filter(x => (x.utilisateur + x.action + x.element).toLowerCase().includes(activityFilter.toLowerCase())).map(x =>
             <div className="card rise" key={x.id}><b>{new Date(x.date).toLocaleString('fr-FR')}</b> · {x.utilisateur}<br/>{x.action} — {x.element}</div>)}
         </>}
 
-        {tab === 'users' && can('users') && <>
-          {user.remote ? <>
-            <p className="card rise">Les demandes d’inscription apparaissent ici. Choisissez un rôle puis validez ou refusez chaque compte.</p>
+        {tab === 'users' && can('utilisateurs.gerer') && <>
+          <p className="card rise">Un compte désactivé ne peut plus se connecter ni agir ; son historique est conservé.</p>
+          {user.remote && <>
+            <h2>Demandes en attente</h2>
             {registrationError && <p className="card err" role="alert">Impossible d’actualiser les demandes : {registrationError}</p>}
-            {pendingRegistrations.map(u => <div className="card colis rise" key={u.id}>
-              <div><b>{u.nom}</b> · {u.login} · En attente de validation</div>
-              <div className="acts"><select aria-label={'Rôle pour ' + u.nom} value={approvalRoles[u.id] || 'agent'} onChange={e => setApprovalRoles(prev => ({ ...prev, [u.id]: e.target.value }))}>
-                <option value="agent">Agent local</option><option value="agent_maritime">Agent maritime</option><option value="agent_aerien">Agent aérien</option>
-                <option value="caissier">Caissier</option><option value="magasinier">Magasinier</option>
-                {user.role === 'admin' && <><option value="secretaire">Secrétaire</option><option value="admin">Administrateur</option></>}
-              </select><button onClick={() => reviewRegistration(u, true)}>Valider</button><button className="danger" onClick={() => reviewRegistration(u, false)}>Refuser</button></div></div>)}
+            {pendingRegistrations.map(profile => <div className="card colis rise" key={profile.id}>
+              <div><b>{profile.nom}</b> · {profile.login} · En attente de validation</div>
+              <div className="acts">
+                {isAdmin ? <>
+                  <select aria-label={'Poste pour ' + profile.nom} value={approvalPostes[profile.id] || ''} onChange={event => setApprovalPostes(prev => ({ ...prev, [profile.id]: event.target.value }))}>
+                    <option value="">Choisir un poste</option>
+                    {d.postes.map(poste => <option key={poste.id} value={poste.id}>{poste.nom}</option>)}
+                  </select>
+                  <button onClick={() => reviewRegistration(profile, true)}>Valider</button>
+                  <button className="danger" onClick={() => reviewRegistration(profile, false)}>Refuser</button>
+                </> : <span>Seul l’administrateur peut traiter les demandes.</span>}
+              </div>
+            </div>)}
             {pendingRegistrations.length === 0 && <p className="empty rise">Aucune demande en attente.</p>}
-          </> :
-          <form className="card grid rise" onSubmit={ev => { ev.preventDefault(); const f = Object.fromEntries(new FormData(ev.target));
-            upd(n => { n.users.push({ id: uid(), ...f }); addActivity(n, user, 'Création', 'Utilisateur ' + f.login); }); ev.target.reset(); setToast('Utilisateur ajouté'); }}>
-            <input name="nom" placeholder="Nom" required/><input name="login" placeholder="Identifiant" required/><input name="pass" placeholder="Mot de passe" required/>
-            <select name="role" aria-label="Rôle"><option value="caissier">Caissier</option><option value="agent">Agent local</option>
-              <option value="agent_maritime">Agent maritime</option><option value="agent_aerien">Agent aérien</option><option value="magasinier">Magasinier</option>
-              <option value="secretaire">Secrétaire</option><option value="admin">Administrateur</option></select><button>Ajouter l'utilisateur</button></form>}
-          {d.users.map(u => <div className="card colis rise" key={u.id}><div><b>{u.nom}</b> · {u.login} · {ROLE_LABELS[u.role] || u.role}{u.status && u.status !== 'active' ? ' · ' + (u.status === 'pending' ? 'en attente' : 'refusé') : ''}</div><div className="acts">
-            {!user.remote && u.id !== user.id && <button className="sec" onClick={() => { if (window.confirm('Supprimer cet utilisateur ?')) upd(n => { n.users = n.users.filter(x => x.id !== u.id); addActivity(n, user, 'Suppression', 'Utilisateur ' + u.login); }); }}>Supprimer</button>}</div></div>)}
-          {user.role === 'admin' && <>
+          </>}
+          <h2>Comptes</h2>
+          {d.users.map(profile => {
+            const draft = userEdits[profile.id] || {};
+            const statusLabel = profile.status === 'pending' ? 'en attente'
+              : profile.status === 'rejected' ? 'refusé'
+                : profile.status === 'disabled' ? 'désactivé' : 'actif';
+            return <div className="card user-admin-card rise" key={profile.id}>
+              <div className="user-admin-fields">
+                <label>Nom<input value={draft.nom ?? profile.nom} disabled={!isAdmin}
+                  onChange={event => setUserEdits(prev => ({ ...prev, [profile.id]: { ...prev[profile.id], nom: event.target.value } }))}/></label>
+                <label>Adresse e-mail<input value={profile.login} readOnly/></label>
+                <label>Poste<select value={draft.posteId ?? profile.posteId ?? ''} required disabled={!isAdmin || ['pending', 'rejected'].includes(profile.status)}
+                  onChange={event => setUserEdits(prev => ({ ...prev, [profile.id]: { ...prev[profile.id], posteId: event.target.value } }))}>
+                  <option value="" disabled>Choisir un poste</option>{d.postes.map(poste => <option key={poste.id} value={poste.id}>{poste.nom}</option>)}
+                </select></label>
+              </div>
+              <div className="user-admin-actions"><span>État : <b>{statusLabel}</b> · {profile.posteName || 'Aucun poste'}</span>
+                {isAdmin && ['active', 'disabled'].includes(profile.status) && <button className="sec" onClick={() => saveUserChanges(profile)}>Enregistrer</button>}
+                {isAdmin && profile.status === 'disabled' && <button onClick={() => toggleUserStatus(profile)}>Réactiver</button>}
+                {isAdmin && profile.status === 'active' && profile.id !== user.id && <button className="danger" onClick={() => toggleUserStatus(profile)}>Désactiver</button>}
+              </div>
+            </div>;
+          })}
+          {!isAdmin && <p className="card">La modification des comptes est réservée à l’administrateur.</p>}
+          {can('reglages.modifier') && <>
             <label className="card rise">Prix du CBM par défaut (FCFA)<input type="number" value={d.settings.prixCbm} onChange={e => upd(n => { n.settings.prixCbm = +e.target.value || 0; n.settingsDirty = true; })} onBlur={() => logSettingChange('prix du CBM')}/></label>
             <label className="card rise">Jours gratuits de magasinage<input type="number" min="0" value={d.settings.freeDays} onChange={e => upd(n => { n.settings.freeDays = +e.target.value || 0; n.settingsDirty = true; })} onBlur={() => logSettingChange('jours gratuits de magasinage')}/></label>
             <label className="card rise">Tarif par jour supplémentaire (FCFA)<input type="number" min="0" value={d.settings.storageRate} onChange={e => upd(n => { n.settings.storageRate = +e.target.value || 0; n.settingsDirty = true; })} onBlur={() => logSettingChange('tarif de magasinage')}/></label>
@@ -1000,10 +1175,46 @@ export default function App() {
               {d.settings.logo && <img className="settings-logo" src={d.settings.logo} alt="Aperçu du logo"/>}</label>
           </>}
         </>}
-        {user.role === 'admin' && technicalDetails && <details className="card technical-details">
-          <summary>Détails techniques</summary>
-          <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{technicalDetails}</pre>
-        </details>}
+        {tab === 'postes' && can('postes.gerer') && <>
+          <form className="card grid rise" onSubmit={savePoste}>
+            <label>Poste à modifier<select value={selectedPosteId} onChange={event => setSelectedPosteId(event.target.value)}>
+              <option value="">Créer un nouveau poste</option>
+              {d.postes.map(poste => <option key={poste.id} value={poste.id}>{poste.nom}</option>)}
+            </select></label>
+            <label>Nom<input name="nom" key={'poste-name-' + selectedPosteId} defaultValue={d.postes.find(poste => poste.id === selectedPosteId)?.nom || ''} required/></label>
+            <label>Description<input name="description" key={'poste-desc-' + selectedPosteId} defaultValue={d.postes.find(poste => poste.id === selectedPosteId)?.description || ''}/></label>
+            <label>Portée{d.postes.find(poste => poste.id === selectedPosteId)?.systeme
+              ? <><input value={d.postes.find(poste => poste.id === selectedPosteId)?.portee || 'tout'} readOnly/>
+                <input type="hidden" name="portee" value={d.postes.find(poste => poste.id === selectedPosteId)?.portee || 'tout'}/></>
+              : <select name="portee" key={'poste-scope-' + selectedPosteId} defaultValue={d.postes.find(poste => poste.id === selectedPosteId)?.portee || 'tout'}>
+                <option value="tout">Toutes les activités</option><option value="maritime">Transport maritime</option>
+                <option value="aerien">Transport aérien</option><option value="magasinier">Traitement des arrivées</option>
+              </select>}</label>
+            {posteError && <p className="err" role="alert">{posteError}</p>}
+            <button type="submit">{selectedPosteId ? 'Enregistrer le poste' : 'Créer le poste'}</button>
+          </form>
+          {selectedPosteId && <section className="card rise">
+            <div className="panel-heading"><div><p className="eyebrow">AUTORISATIONS</p><h2>Fonctions attribuées</h2></div>
+              <button onClick={savePostePermissionsAction}>Enregistrer les fonctions</button></div>
+            {[...new Set(d.permissions.map(permission => permission.groupe))].map(group => <fieldset className="permission-group" key={group}>
+              <legend>{group}</legend>
+              <div className="permission-grid">{d.permissions.filter(permission => permission.groupe === group).map(permission => {
+                const selectedPoste = d.postes.find(poste => poste.id === selectedPosteId);
+                const protectedPermission = permission.key === 'postes.gerer' && selectedPoste?.code !== 'admin'
+                  || selectedPoste?.code === 'admin' && ['postes.gerer', 'utilisateurs.gerer'].includes(permission.key);
+                return <label key={permission.key}><input type="checkbox" checked={postePermissionDraft.includes(permission.key)}
+                  disabled={protectedPermission} onChange={event => setPostePermissionDraft(current =>
+                    event.target.checked ? [...current, permission.key] : current.filter(key => key !== permission.key))}/>
+                  {permission.libelle}</label>;
+              })}</div>
+            </fieldset>)}
+          </section>}
+          <h2>Postes enregistrés</h2>
+          {d.postes.map(poste => <div className="card colis rise" key={poste.id}>
+            <div><b>{poste.nom}</b>{poste.systeme ? ' · Poste système' : ''}<br/><small>{poste.description || 'Aucune description'} · Portée : {poste.portee || 'tout'}</small></div>
+            {!poste.systeme && <button className="danger" onClick={() => deletePoste(poste)}>Supprimer</button>}
+          </div>)}
+        </>}
       </main><Footer/>
     </div>
     <Toast m={toast} done={() => setToast('')}/>
@@ -1017,7 +1228,7 @@ export default function App() {
         {printerMessage && <span role="status">{printerMessage}</span>}
         {bytePreview && <details className="byte-preview"><summary>Octets ESC/POS préparés</summary><code>{bytePreview}</code></details>}
       </>}
-      {!view.annule && view.type === 'recu' && user.role === 'admin' && <button className="danger" onClick={() => cancelDoc(view)}>Annuler le reçu</button>}
+      {!view.annule && view.type === 'recu' && can('document.annuler') && <button className="danger" onClick={() => cancelDoc(view)}>Annuler le reçu</button>}
       <button className="sec" onClick={closeView}>Fermer</button></div>
       {view.type === 'recu' ? <Recu d={view} t={ticket} logo={d.settings.logo} qrUrl={trackingUrl(view.ref)}/> :
         <Devis d={view} t={ticket} logo={d.settings.logo} qrUrl={trackingUrl(view.ref)}/>}</div>}
