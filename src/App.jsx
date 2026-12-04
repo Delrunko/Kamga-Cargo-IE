@@ -1,11 +1,14 @@
 import { useState, useEffect, useRef } from 'react';
-import { load, save, uid, syncAll, addActivity, loadSession, saveSession, clearSession, authenticate, registerRemoteUser, reviewRemoteRegistration, loadPendingRegistrations, isSupabaseConfigured, getSupabaseConfigurationError, loadRemoteData, loadRemoteProfile, nextRemoteNumber, logout, saveRemotePoste, saveRemotePostePermissions, deleteRemotePoste, updateRemoteProfile } from './db.js';
+import { load, save, uid, syncAll, addActivity, loadSession, saveSession, clearSession, authenticate, registerRemoteUser, reviewRemoteRegistration, loadPendingRegistrations, isSupabaseConfigured, getSupabaseConfigurationError, loadRemoteData, loadRemoteProfile, nextRemoteNumber, logout, saveRemotePoste, saveRemotePostePermissions, deleteRemotePoste, updateRemoteProfile, loadRemoteClientAccess, importRemoteClients, generateRemoteClientAccess, resetRemoteClientAccess, disableRemoteClientAccess } from './db.js';
 import { getFriendlyErrorMessage } from './supabase.js';
+import { parseClientImport } from './clientImport.js';
+import { normalizePhone } from './phone.js';
 import { Recu, Devis, printDoc, fmt, dt } from './Docs.jsx';
 import { fx, reduce } from './fx.js';
 import { exportCsv } from './exports.js';
 import { bluetoothAvailable, connectPrinter, printReceiptBluetooth, bytesAsHex } from './bluetooth.js';
 import { trackingUrl } from './qr.js';
+import { IdentityMark, UserItemCollection, ViewModeProvider } from './components/ItemCollection.jsx';
 
 const TRANSPORTS = { maritime: 'Maritime', aerien: 'Aérien' };
 const CONTAINER_STATUSES = [
@@ -16,8 +19,17 @@ const CONTAINER_STATUSES = [
 ];
 const EVENT_LABELS = { affecte: 'Affecté', depart: 'Parti', arrivee: 'Arrivé', decharge: 'Déchargé', statut: 'Statut modifié', note: 'Note' };
 const MEASURE = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 });
-const TITLES = { dash: 'Tableau de bord', colis: 'Colis', docs: 'Documents', users: 'Utilisateurs', postes: 'Postes', caisse: 'Clôture de caisse', journal: 'Journal d’activité', clients: 'Clients', reports: 'Rapports', conteneurs: 'Conteneurs' };
-const ICON = { dash: '▣', colis: '▤', docs: '▥', users: '♙', postes: '⚙', caisse: '€', journal: '≡', clients: '♙', reports: '▥', conteneurs: '▦' };
+const TITLES = { dash: 'Tableau de bord', colis: 'Colis', docs: 'Documents', users: 'Utilisateurs', postes: 'Postes', caisse: 'Clôture de caisse', journal: 'Journal d’activité', clients: 'Clients', clientAccess: 'Accès clients', reports: 'Rapports', conteneurs: 'Conteneurs' };
+const ICON = { dash: '▣', colis: '▤', docs: '▥', users: '♙', postes: '⚙', caisse: '€', journal: '≡', clients: '♙', clientAccess: '♙', reports: '▥', conteneurs: '▦' };
+const CLIENT_PORTAL_URL = import.meta.env.VITE_PORTAL_URL?.trim()
+  || (typeof window === 'undefined' ? '/espace-client' : window.location.origin + '/espace-client');
+const csvCell = value => '"' + String(value ?? '').replace(/"/g, '""') + '"';
+const profileDisplayName = profile => {
+  const name = String(profile?.nom || '').trim();
+  if (name && !name.includes('@')) return name;
+  const email = String(profile?.email || profile?.login || name).trim();
+  return email ? email.split('@')[0] : 'Équipe';
+};
 const today = () => {
   const d = new Date();
   return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
@@ -108,38 +120,50 @@ function Toast({ m, done }) {
   return m ? <div ref={r} className="toast" role="status">{m}</div> : null;
 }
 
-function EventTimeline({ events, users }) {
+function EventTimeline({ events, users, screenKey = 'etapes' }) {
   const sortedEvents = [...events].sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
-  if (!sortedEvents.length) return <p className="timeline-empty">Aucune étape enregistrée.</p>;
-  return <ol className="event-timeline">{sortedEvents.map(event => {
-    const author = users.find(person => person.id === event.createdBy)?.nom || 'Équipe';
+  const authorFor = event => users.find(person => person.id === event.createdBy);
+  const renderEvent = (event, iconMode) => {
+    const person = authorFor(event);
+    const author = profileDisplayName(person);
+    const position = person?.posteName || (person?.role === 'admin' ? 'Administrateur' : '');
     const timestamp = new Date(event.createdAt);
-    return <li key={event.id} className={'event-' + event.type}>
-      <span className="event-marker" aria-hidden="true"/>
-      <div><b>{EVENT_LABELS[event.type] || 'Étape'}</b>
-        {event.message && <p>{event.message}</p>}
-        <small>{Number.isNaN(timestamp.getTime()) ? '' : timestamp.toLocaleString('fr-FR')} · {author}</small>
+    const dateLabel = Number.isNaN(timestamp.getTime()) ? '' : timestamp.toLocaleString('fr-FR');
+    const label = EVENT_LABELS[event.type] || 'Étape';
+    return <div className={'collection-entry collection-event' + (iconMode ? ' collection-entry--icon' : '')}>
+      <IdentityMark id={person?.id || event.createdBy || event.id} name={author} photo={person?.photo || person?.avatarUrl}/>
+      <div className="collection-entry__body">
+        <strong className="collection-entry__title">{iconMode ? author : label + ' · ' + author}</strong>
+        <span className="collection-entry__secondary">{position || 'Équipe'} · {dateLabel}</span>
+        {event.message && <span className="collection-event__message">{event.message}</span>}
       </div>
-    </li>;
-  })}</ol>;
+      {iconMode && <span className="collection-entry__status">{label}</span>}
+    </div>;
+  };
+  return <UserItemCollection screenKey={screenKey} defaultMode="list" items={sortedEvents}
+    getKey={event => event.id} label="Journal des étapes" emptyMessage="Aucun élément pour le moment."
+    renderListRow={event => renderEvent(event, false)}
+    renderIconCard={event => renderEvent(event, true)}/>;
 }
 
-function ParcelJournal({ parcel, events, users, onAddNote }) {
+function ParcelJournal({ parcel, events, users, onAddNote, canAddNote }) {
   const parcelEvents = events.filter(event => event.colisId === parcel.id);
   const noteId = 'note-' + parcel.id;
   const submitNote = event => {
     event.preventDefault();
     const form = event.currentTarget;
-    if (onAddNote(parcel, new FormData(form).get('message'))) form.reset();
+    const fields = new FormData(form);
+    if (onAddNote(parcel, fields.get('message'), fields.has('visibleClient'))) form.reset();
   };
   return <details className="parcel-journal">
     <summary>Journal du colis ({parcelEvents.length})</summary>
-    <EventTimeline events={parcelEvents} users={users}/>
-    <form className="journal-note" onSubmit={submitNote}>
+    <EventTimeline events={parcelEvents} users={users} screenKey={'colis-' + parcel.id}/>
+    {canAddNote && <form className="journal-note" onSubmit={submitNote}>
       <label htmlFor={noteId}>Ajouter une note</label>
       <textarea id={noteId} name="message" rows="2" maxLength="1000" required/>
+      <label className="note-visible-client"><input type="checkbox" name="visibleClient"/> Visible par le client</label>
       <button type="submit">Ajouter la note</button>
-    </form>
+    </form>}
   </details>;
 }
 
@@ -155,6 +179,18 @@ export default function App() {
   const [userEdits, setUserEdits] = useState({});
   const [pendingRegistrations, setPendingRegistrations] = useState([]);
   const [registrationError, setRegistrationError] = useState('');
+  const [clientAccessRows, setClientAccessRows] = useState([]);
+  const [clientAccessLoading, setClientAccessLoading] = useState(false);
+  const [clientAccessError, setClientAccessError] = useState('');
+  const [clientAccessSearch, setClientAccessSearch] = useState('');
+  const [clientAccessStatus, setClientAccessStatus] = useState('');
+  const [selectedAccessClients, setSelectedAccessClients] = useState([]);
+  const [clientImportText, setClientImportText] = useState('');
+  const [clientImportPreview, setClientImportPreview] = useState(null);
+  const [clientImportBusy, setClientImportBusy] = useState(false);
+  const [generatedAccesses, setGeneratedAccesses] = useState([]);
+  const [generatedAccessFailures, setGeneratedAccessFailures] = useState([]);
+  const [printingAccess, setPrintingAccess] = useState(false);
   const [selectedContainerId, setSelectedContainerId] = useState('');
   const [containerStatusFilter, setContainerStatusFilter] = useState('');
   const [showContainerForm, setShowContainerForm] = useState(false);
@@ -173,6 +209,41 @@ export default function App() {
     return getFriendlyErrorMessage(error);
   };
   useEffect(() => { if (!d.loadError) save(d); }, [d]);
+  useEffect(() => {
+    if (tab !== 'clientAccess') return undefined;
+    if (!user?.remote) {
+      setClientAccessRows([]);
+      setClientAccessError('');
+      setClientAccessLoading(false);
+      return undefined;
+    }
+    let active = true;
+    setClientAccessLoading(true);
+    loadRemoteClientAccess().then(rows => {
+      if (active) {
+        setClientAccessRows(Array.isArray(rows) ? rows : []);
+        setClientAccessError('');
+      }
+    }).catch(error => {
+      const message = reportError('Chargement des accès clients impossible.', error);
+      if (active) setClientAccessError(message);
+    }).finally(() => {
+      if (active) setClientAccessLoading(false);
+    });
+    return () => { active = false; };
+  }, [tab, user?.id, user?.remote]);
+  useEffect(() => {
+    if (!user || tab !== 'clientAccess') {
+      setGeneratedAccesses([]);
+      setGeneratedAccessFailures([]);
+      setPrintingAccess(false);
+    }
+  }, [tab, user?.id]);
+  useEffect(() => {
+    const finishPrint = () => setPrintingAccess(false);
+    window.addEventListener('afterprint', finishPrint);
+    return () => window.removeEventListener('afterprint', finishPrint);
+  }, []);
   useEffect(() => {
     if (!user || user.remote || Array.isArray(user.permissions)) return;
     const storedUser = d.users.find(profile => profile.id === user.id);
@@ -322,6 +393,158 @@ export default function App() {
   const parcelMode = ['maritime', 'aerien'].includes(user.portee) ? user.portee : '';
   const isStorekeeper = user.portee === 'magasinier';
   const isAdmin = can('postes.gerer');
+  const canImportClients = can('client.importer');
+  const canManageClientAccess = can('client.acces');
+  const refreshClientAccess = async () => {
+    const rows = await loadRemoteClientAccess();
+    setClientAccessRows(Array.isArray(rows) ? rows : []);
+    setClientAccessError('');
+  };
+  const setClientImportSource = source => {
+    setClientImportText(source);
+    setClientImportPreview(parseClientImport(source));
+    setClientAccessError('');
+  };
+  const readClientImportFile = async event => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file) return;
+    try {
+      const contents = await file.arrayBuffer();
+      let text;
+      try { text = new TextDecoder('utf-8', { fatal: true }).decode(contents); }
+      catch { text = new TextDecoder('windows-1252').decode(contents); }
+      setClientImportSource(text);
+    } catch (error) {
+      setClientAccessError(reportError('Lecture du fichier impossible.', error));
+    }
+    input.value = '';
+  };
+  const importClientBatch = async () => {
+    if (!canImportClients || !clientImportPreview) return;
+    const validRows = clientImportPreview.filter(row => row.status === 'valid');
+    if (!validRows.length) {
+      setClientAccessError('Aucune ligne valide à importer.');
+      return;
+    }
+    setClientImportBusy(true);
+    setClientAccessError('');
+    let created = 0;
+    let updated = 0;
+    let ignored = 0;
+    try {
+      for (let offset = 0; offset < validRows.length; offset += 500) {
+        const batch = validRows.slice(offset, offset + 500).map(row => ({ nom: row.nom, tel: row.tel }));
+        const result = await importRemoteClients(batch);
+        created += Number(result?.crees || 0);
+        updated += Number(result?.mis_a_jour || 0);
+        ignored += Array.isArray(result?.ignores) ? result.ignores.length : 0;
+      }
+      setClientImportText('');
+      setClientImportPreview(null);
+      setSelectedAccessClients([]);
+      setToast(`Import terminé : ${created} créé(s), ${updated} mis à jour${ignored ? `, ${ignored} ignoré(s)` : ''}.`);
+      try { await refreshClientAccess(); }
+      catch (error) {
+        const message = reportError('Actualisation des accès clients impossible.', error);
+        setClientAccessError(message);
+      }
+    } catch (error) {
+      setClientAccessError(reportError('Import des clients impossible.', error));
+    } finally {
+      setClientImportBusy(false);
+    }
+  };
+  const issueClientAccess = async clientIds => {
+    if (!canManageClientAccess || !clientIds.length) return;
+    setGeneratedAccesses([]);
+    setGeneratedAccessFailures([]);
+    setClientAccessError('');
+    try {
+      const result = await generateRemoteClientAccess(clientIds);
+      if (!Array.isArray(result?.acces) || !Array.isArray(result?.echecs)) {
+        throw new Error('Résultat de génération invalide.');
+      }
+      setGeneratedAccesses(result.acces);
+      setGeneratedAccessFailures(result.echecs);
+      setSelectedAccessClients([]);
+      try { await refreshClientAccess(); }
+      catch (error) {
+        const message = reportError('Actualisation des accès clients impossible.', error);
+        setClientAccessError(message);
+      }
+    } catch (error) {
+      setClientAccessError(reportError('Génération des accès impossible.', error));
+    }
+  };
+  const resetClientAccess = async client => {
+    if (!canManageClientAccess || !window.confirm(`Réinitialiser l’accès de ${client.nom} ? Le mot de passe actuel ne fonctionnera plus.`)) return;
+    setGeneratedAccesses([]);
+    setGeneratedAccessFailures([]);
+    try {
+      const result = await resetRemoteClientAccess(client.client_id);
+      setGeneratedAccesses(result ? [result] : []);
+      await refreshClientAccess();
+    } catch (error) {
+      setClientAccessError(reportError('Réinitialisation de l’accès impossible.', error));
+    }
+  };
+  const disableClientAccess = async client => {
+    if (!canManageClientAccess || !window.confirm(`Désactiver l’accès de ${client.nom} ?`)) return;
+    try {
+      await disableRemoteClientAccess(client.client_id);
+      setSelectedAccessClients(current => current.filter(id => id !== client.client_id));
+      setToast('Accès désactivé');
+      await refreshClientAccess();
+    } catch (error) {
+      setClientAccessError(reportError('Désactivation de l’accès impossible.', error));
+    }
+  };
+  const copyClientAccessMessage = async access => {
+    const message = `Votre espace client : ${CLIENT_PORTAL_URL}\nIdentifiant : ${access.identifiant}\nMot de passe temporaire : ${access.mot_de_passe}\nConnectez-vous puis changez ce mot de passe.`;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(message);
+      } else {
+        const field = document.createElement('textarea');
+        field.value = message;
+        field.readOnly = true;
+        field.style.position = 'fixed';
+        field.style.left = '-10000px';
+        document.body.appendChild(field);
+        let copied = false;
+        try {
+          field.select();
+          copied = document.execCommand('copy');
+        } finally {
+          field.remove();
+        }
+        if (!copied) throw new Error('Copie indisponible.');
+      }
+      setToast('Message copié');
+    } catch (error) {
+      setToast(reportError('Copie du message impossible.', error));
+    }
+  };
+  const downloadClientAccessCsv = () => {
+    const rows = [
+      ['Nom', 'Identifiant', 'Mot de passe'],
+      ...generatedAccesses.map(access => [access.nom, access.identifiant, access.mot_de_passe])
+    ];
+    const content = '\uFEFF' + rows.map(row => row.map(csvCell).join(';')).join('\r\n');
+    const url = URL.createObjectURL(new Blob([content], { type: 'text/csv;charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'acces-clients.csv';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  const printClientAccessCards = () => {
+    setPrintingAccess(true);
+    setTimeout(() => window.print(), 80);
+  };
   const canSeeParcel = parcel => !parcelMode || !parcel.transport || parcel.transport === parcelMode;
   const canOperateParcel = parcel => !parcelMode || parcel.transport === parcelMode;
   const canChangeParcel = parcel => (can('colis.statut') || can('colis.modifier')) && canOperateParcel(parcel);
@@ -595,14 +818,14 @@ export default function App() {
     setToast('Informations du colis enregistrées');
   };
 
-  const addParcelNote = (parcel, message) => {
+  const addParcelNote = (parcel, message, visibleClient = false) => {
     const note = String(message || '').trim();
     if (!note) { setToast('Saisissez une note.'); return false; }
     const createdAt = new Date().toISOString();
     upd(data => {
       data.colisEvents.unshift({
         id: uid(), colisId: parcel.id, conteneurId: parcel.conteneurId || null,
-        type: 'note', message: note, createdBy: user.id, createdAt, synced: false
+        type: 'note', message: note, visibleClient, createdBy: user.id, createdAt, synced: false
       });
       addActivity(data, user, 'Note', 'Colis ' + parcel.ref);
     });
@@ -611,6 +834,12 @@ export default function App() {
   };
 
   const addColis = f => {
+    const tel = normalizePhone(f.tel);
+    if (!tel) {
+      setToast('Saisissez un numéro de téléphone valide.');
+      return;
+    }
+    f = { ...f, tel };
     const id = editId || uid();
     upd(n => {
       let c = n.clients.find(x => x.tel === f.tel);
@@ -750,14 +979,31 @@ export default function App() {
     caisse: 'cloture.lire', reports: 'rapports.voir', journal: 'journal.voir',
     users: 'utilisateurs.gerer', postes: 'postes.gerer', conteneurs: 'conteneur.lire'
   };
-  const tabs = ['dash', 'colis', 'docs', 'clients', 'caisse', 'reports', 'journal', 'users', 'postes', 'conteneurs']
-    .filter(k => k === 'docs' ? can('devis.voir') || can('recu.voir') : can(tabPermissions[k]));
+  const tabs = ['dash', 'colis', 'docs', 'clients', 'clientAccess', 'caisse', 'reports', 'journal', 'users', 'postes', 'conteneurs']
+    .filter(k => k === 'docs' ? can('devis.voir') || can('recu.voir')
+      : k === 'clientAccess' ? canImportClients || canManageClientAccess
+        : can(tabPermissions[k]));
   const list = d.colis.filter(c => canSeeParcel(c) && (c.ref + c.nom + c.tel).toLowerCase().includes(q.toLowerCase())
     && (!filters.from || (c.creeLe || c.arrivee || '') >= filters.from)
     && (!filters.to || (c.creeLe || c.arrivee || '') <= filters.to)
     && (!filters.status || c.statut === filters.status)
     && (!filters.client || c.nom.toLowerCase().includes(filters.client.toLowerCase())));
   const visibleClients = d.clients.filter(c => !parcelMode || d.colis.some(p => canSeeParcel(p) && (p.clientId === c.id || p.tel === c.tel)));
+  const filteredClientAccessRows = clientAccessRows.filter(client =>
+    (!clientAccessSearch || (client.nom + ' ' + client.tel).toLocaleLowerCase('fr-FR').includes(clientAccessSearch.toLocaleLowerCase('fr-FR')))
+    && (!clientAccessStatus || client.acces === clientAccessStatus)
+  );
+  const clientAccessWithoutCredentials = filteredClientAccessRows.filter(client => client.acces === 'aucun');
+  const selectedClientsWithoutCredentials = selectedAccessClients.filter(id =>
+    clientAccessRows.some(client => client.client_id === id && client.acces === 'aucun'));
+  const visibleClosures = d.closures.filter(x => can('cloture.tout_voir') || x.caissierId === user.id);
+  const selectedClientParcels = selectedClient
+    ? d.colis.filter(x => canSeeParcel(x) && (x.clientId === selectedClient.id || x.tel === selectedClient.tel))
+    : [];
+  const selectedClientReceipts = selectedClient
+    ? d.docs.filter(x => x.type === 'recu' && selectedClientParcels.some(parcel => parcel.id === x.colisId))
+    : [];
+  const selectedClientDue = selectedClientParcels.reduce((sum, parcel) => sum + reste(parcel), 0);
   const visibleContainers = d.conteneurs.filter(container =>
     (!parcelMode || container.mode === parcelMode) &&
     (!containerStatusFilter || container.statut === containerStatusFilter)
@@ -831,8 +1077,162 @@ export default function App() {
   const recentParcels = d.colis.slice(0, 4);
   const recentActivity = d.activity.slice(0, 3);
   const formattedToday = new Date().toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  const parcelActions = c => <div className="collection-entry__actions">
+    <select aria-label={'Statut ' + c.ref} value={c.statut} disabled={!canChangeParcel(c)} onChange={e => changeStatus(c, e.target.value)}>{STAT.map(s => <option key={s}>{s}</option>)}</select>
+    {canEditParcel(c) && <button className="sec" onClick={() => { setEditId(c.id); setOpen(true); window.scrollTo({ top: 0, behavior: 'smooth' }); }}>Modifier</button>}
+    {can('reglages.modifier') && c.statut === 'Arrivé' && frais(c) > remise(c) && <button className="sec" onClick={() => grantDiscount(c)}>Accorder une remise</button>}
+    {can('whatsapp.envoyer') && c.statut === 'Arrivé' && <a className="button-link" href={whatsappLink(c)} target="_blank" rel="noopener noreferrer">WhatsApp</a>}
+    {can('devis.creer') && canOperateParcel(c) && <button className="sec" onClick={() => makeDoc(c, 'devis')}>Créer un devis</button>}
+    {can('recu.creer') && reste(c) > 0 && <button onClick={() => makeDoc(c, 'recu')}>Encaisser (reçu)</button>}
+  </div>;
+  const parcelAmounts = c => <span className="collection-entry__meta">
+    {c.cartons} carton(s) · {c.cbm} CBM · {fmt(c.montant)} FCFA · reste {fmt(reste(c))} FCFA
+    {frais(c) > 0 && ' · magasinage ' + fmt(frais(c)) + ' FCFA'}
+  </span>;
+  const renderContainerItem = (container, iconMode) => {
+    const metrics = containerMetrics(container);
+    const status = CONTAINER_STATUSES.find(item => item.value === container.statut);
+    return <button type="button" className={'collection-entry collection-entry__button' + (iconMode ? ' collection-entry--icon' : '')}
+      onClick={() => setSelectedContainerId(container.id)}>
+      <span className="collection-entry__icon" aria-hidden="true">▦</span>
+      <span className="collection-entry__body">
+        <b className="collection-entry__title">{container.numero}</b>
+        <span className="collection-entry__secondary">{TRANSPORTS[container.mode] || 'Mode non précisé'}</span>
+        {iconMode
+          ? <span className="collection-entry__meta">{metrics.nbColis} colis · {MEASURE.format(metrics.poidsTotalKg)} kg · {MEASURE.format(metrics.cbmTotal)} CBM</span>
+          : <><span className="collection-entry__secondary">Départ : {container.dateDepart ? dt(container.dateDepart) : '—'} · Arrivée prévue : {container.dateArriveePrevue ? dt(container.dateArriveePrevue) : '—'}</span>
+            <span className="collection-entry__meta">{metrics.nbColis} colis · {MEASURE.format(metrics.poidsTotalKg)} kg · {MEASURE.format(metrics.cbmTotal)} CBM</span></>}
+        {(!container.remoteId || !container.synced) && <span className="container-pending">En attente d’envoi</span>}
+      </span>
+      <span className={'collection-entry__status status-' + container.statut}>{status?.label || container.statut}</span>
+    </button>;
+  };
+  const renderAvailableParcel = (parcel, iconMode) => iconMode
+    ? <div className="collection-entry collection-entry--icon">
+      <span className="collection-entry__icon" aria-hidden="true">▤</span>
+      <b className="collection-entry__title">{parcel.ref}</b>
+      <span className="collection-entry__secondary">{parcel.nom}</span>
+      <span className="collection-entry__meta">{TRANSPORTS[parcel.transport] || 'Voie non précisée'} · {parcel.cartons} unité(s)</span>
+      <div className="collection-entry__actions"><button className="sec" onClick={() => assignParcel(selectedContainer, parcel)}>Ajouter</button></div>
+    </div>
+    : <div className="collection-entry">
+      <span className="collection-entry__icon" aria-hidden="true">▤</span>
+      <span className="collection-entry__body">
+        <b className="collection-entry__title">{parcel.ref} · {parcel.nom}</b>
+        <span className="collection-entry__secondary">{TRANSPORTS[parcel.transport] || 'Voie non précisée'} · {parcel.cartons} unité(s)</span>
+      </span>
+      <span className="collection-entry__actions"><button className="sec" onClick={() => assignParcel(selectedContainer, parcel)}>Ajouter</button></span>
+    </div>;
+  const renderContainerParcel = (parcel, iconMode) => <article className={'collection-entry container-parcel' + (iconMode ? ' collection-entry--icon' : '')}>
+    <span className="collection-entry__icon" aria-hidden="true">▤</span>
+    <div className="collection-entry__body">
+      <div className="container-parcel-heading"><div><b>{parcel.ref}</b><span>{parcel.nom}</span></div><small>{parcel.tel}</small></div>
+      {canEditParcel(parcel) ? <form className="container-parcel-form" onSubmit={event => saveContainerParcel(parcel, event)}>
+        <label>Nature de l’emballage<select name="emballage" defaultValue={parcel.emballage || ''} required>
+          <option value="" disabled>Choisir</option>
+          <option value="caisse">Caisse</option><option value="colis">Colis</option><option value="carton">Carton</option>
+        </select></label>
+        <label>Nombre d’unités<input name="cartons" type="number" min="1" step="1" defaultValue={parcel.cartons || 1} required/></label>
+        <label>Poids (kg)<input name="poidsKg" type="number" min="0" step="0.01" defaultValue={parcel.poidsKg ?? ''} required/></label>
+        <button type="submit">Enregistrer</button>
+      </form> : <p className="parcel-container-readonly">
+        {parcel.emballage ? 'Emballage : ' + parcel.emballage : 'Emballage non renseigné'} · {parcel.cartons} unité(s) · {parcel.poidsKg == null ? 'Poids non renseigné' : MEASURE.format(parcel.poidsKg) + ' kg'}
+      </p>}
+      <ParcelJournal parcel={parcel} events={d.colisEvents} users={d.users} onAddNote={addParcelNote} canAddNote={can('colis.note')}/>
+    </div>
+  </article>;
+  const activityActor = item => d.users.find(profile => profile.id === item.userId)
+    || d.users.find(profile => profile.nom === item.utilisateur || profile.login === item.utilisateur || profile.email === item.utilisateur);
+  const renderActivity = (item, iconMode) => {
+    const actor = activityActor(item);
+    const name = actor ? profileDisplayName(actor) : String(item.utilisateur || 'Équipe').split('@')[0];
+    const position = actor?.posteName || (actor?.role === 'admin' ? 'Administrateur' : 'Équipe');
+    const date = new Date(item.date);
+    const dateLabel = Number.isNaN(date.getTime()) ? '' : date.toLocaleString('fr-FR');
+    return <div className={'collection-entry collection-activity' + (iconMode ? ' collection-entry--icon' : '')}>
+      <IdentityMark id={actor?.id || item.userId || item.utilisateur || item.id} name={name} photo={actor?.photo || actor?.avatarUrl}/>
+      <div className="collection-entry__body">
+        <span className="collection-activity__identity">
+          <b className="collection-entry__title">{name}</b>
+          <small className="collection-activity__role">{position}</small>
+        </span>
+        <span className="collection-activity__detail">{item.action} — {item.element}</span>
+      </div>
+      <span className="collection-entry__trailing">{dateLabel}</span>
+    </div>;
+  };
+  const renderPendingProfile = (profile, iconMode) => <div className={'collection-entry collection-user' + (iconMode ? ' collection-entry--icon' : '')}>
+    <IdentityMark id={profile.id} name={profileDisplayName(profile)}/>
+    <div className="collection-entry__body">
+      <b className="collection-entry__title">{profileDisplayName(profile)}</b>
+      <span className="collection-entry__secondary">{profile.email || profile.login} · En attente de validation</span>
+      <div className="collection-entry__actions">
+        {isAdmin ? <>
+          <select aria-label={'Poste pour ' + profileDisplayName(profile)} value={approvalPostes[profile.id] || ''}
+            onChange={event => setApprovalPostes(prev => ({ ...prev, [profile.id]: event.target.value }))}>
+            <option value="">Choisir un poste</option>
+            {d.postes.map(poste => <option key={poste.id} value={poste.id}>{poste.nom}</option>)}
+          </select>
+          <button onClick={() => reviewRegistration(profile, true)}>Valider</button>
+          <button className="danger" onClick={() => reviewRegistration(profile, false)}>Refuser</button>
+        </> : <span>Seul l’administrateur peut traiter les demandes.</span>}
+      </div>
+    </div>
+    <span className="collection-entry__status">En attente</span>
+  </div>;
+  const renderPendingSummary = (profile, iconMode) => <div className={'collection-entry' + (iconMode ? ' collection-entry--icon' : '')}>
+    <IdentityMark id={profile.id} name={profileDisplayName(profile)}/>
+    <div className="collection-entry__body"><b className="collection-entry__title">{profileDisplayName(profile)}</b>
+      <span className="collection-entry__secondary">{profile.email || profile.login} · En attente</span></div>
+    {!iconMode && <span className="collection-entry__status">En attente</span>}
+  </div>;
+  const renderUserProfile = (profile, iconMode) => {
+    const draft = userEdits[profile.id] || {};
+    const statusLabel = profile.status === 'pending' ? 'En attente'
+      : profile.status === 'rejected' ? 'Refusé'
+        : profile.status === 'disabled' ? 'Désactivé' : 'Actif';
+    return <div className={'collection-entry collection-user' + (iconMode ? ' collection-entry--icon' : '')}>
+      <IdentityMark id={profile.id} name={profileDisplayName(profile)} photo={profile.photo || profile.avatarUrl}/>
+      <div className="collection-entry__body">
+        <b className="collection-entry__title">{profileDisplayName(profile)}</b>
+        <div className="user-admin-fields">
+          <label>Nom<input value={draft.nom ?? profile.nom} disabled={!isAdmin}
+            onChange={event => setUserEdits(prev => ({ ...prev, [profile.id]: { ...prev[profile.id], nom: event.target.value } }))}/></label>
+          <label>Adresse e-mail<input value={profile.login} readOnly/></label>
+          <label>Poste<select value={draft.posteId ?? profile.posteId ?? ''} required disabled={!isAdmin || ['pending', 'rejected'].includes(profile.status)}
+            onChange={event => setUserEdits(prev => ({ ...prev, [profile.id]: { ...prev[profile.id], posteId: event.target.value } }))}>
+            <option value="" disabled>Choisir un poste</option>{d.postes.map(poste => <option key={poste.id} value={poste.id}>{poste.nom}</option>)}
+          </select></label>
+        </div>
+        <div className="user-admin-actions"><span>État : <b>{statusLabel}</b> · {profile.posteName || 'Aucun poste'}</span>
+          {isAdmin && ['active', 'disabled'].includes(profile.status) && <button className="sec" onClick={() => saveUserChanges(profile)}>Enregistrer</button>}
+          {isAdmin && profile.status === 'disabled' && <button onClick={() => toggleUserStatus(profile)}>Réactiver</button>}
+          {isAdmin && profile.status === 'active' && profile.id !== user.id && <button className="danger" onClick={() => toggleUserStatus(profile)}>Désactiver</button>}
+        </div>
+      </div>
+      <span className="collection-entry__status">{statusLabel}</span>
+    </div>;
+  };
+  const renderPoste = (poste, iconMode) => <div className={'collection-entry collection-poste' + (iconMode ? ' collection-entry--icon' : '')}>
+    <span className="collection-entry__icon" aria-hidden="true">⚙</span>
+    <div className="collection-entry__body">
+      <b className="collection-entry__title">{poste.nom}</b>
+      <span className="collection-entry__secondary">{poste.description || 'Aucune description'}</span>
+      <span className="collection-entry__meta">Portée : {poste.portee || 'tout'}</span>
+    </div>
+    <span className="collection-entry__status">{poste.systeme ? 'Poste système' : 'Personnalisé'}</span>
+    {!poste.systeme && <div className="collection-entry__actions"><button className="danger" onClick={() => deletePoste(poste)}>Supprimer</button></div>}
+  </div>;
+  const renderRecentParcel = (parcel, iconMode) => <button className={'collection-entry collection-entry__button' + (iconMode ? ' collection-entry--icon' : '')}
+    onClick={() => { setQ(parcel.ref); setTab('colis'); }}>
+    <span className="collection-entry__icon" aria-hidden="true">▤</span>
+    <span className="collection-entry__body"><b className="collection-entry__title">{parcel.ref} · {parcel.nom}</b>
+      <span className="collection-entry__secondary">{parcel.cartons} carton(s) · {parcel.cbm} CBM</span></span>
+    <span className="collection-entry__status">{parcel.statut}</span>
+    <span className="collection-entry__trailing">{fmt(reste(parcel))} FCFA à régler</span>
+  </button>;
 
-  return <div className="shell">
+  return <ViewModeProvider key={user.id} userId={user.id}><div className="shell">
     <aside className="side"><div className="brand">{d.settings.logo ? <img className="brand-logo" src={d.settings.logo} alt="Logo Kamga Cargo"/> : <i>KC</i>}<span>Kamga Cargo<small>LOGISTICS SUITE</small></span></div>
       <p className="nav-caption">ESPACE DE TRAVAIL</p>
       <nav className="side-nav" aria-label="Navigation principale">{tabs.map(k => <button key={k} className={tab === k ? 'on' : ''} aria-current={tab === k ? 'page' : undefined} onClick={() => setTab(k)}><span className="nav-icon">{ICON[k]}</span>{TITLES[k]}{k === 'colis' && pending > 0 && <span className="nav-count">{pending}</span>}</button>)}</nav>
@@ -866,8 +1266,11 @@ export default function App() {
             <Kpi v={creances} l="Créances à recouvrer"/><Kpi v={d.colis.length} unit="" l="Colis enregistrés"/></div>
           {can('utilisateurs.gerer') && pendingRegistrations.length > 0 && <section className="card rise" role="status">
             <h2>{pendingRegistrations.length} demande(s) de compte en attente</h2>
-            <p>{pendingRegistrations.slice(0, 3).map(profile => profile.nom).join(' · ')}
-              {pendingRegistrations.length > 3 ? ' · …' : ''}</p>
+            <UserItemCollection screenKey="accueil-demandes" defaultMode="icons"
+              items={pendingRegistrations.slice(0, 3)} getKey={profile => profile.id}
+              label="Demandes récentes" renderListRow={profile => renderPendingSummary(profile, false)}
+              renderIconCard={profile => renderPendingSummary(profile, true)}/>
+            {pendingRegistrations.length > 3 && <p>Et {pendingRegistrations.length - 3} autre(s) demande(s).</p>}
             <button onClick={() => setTab('users')}>Voir et traiter les demandes</button>
             <small>Actualisation automatique toutes les 15 secondes.</small>
           </section>}
@@ -877,12 +1280,11 @@ export default function App() {
           <div className="dash-grid">
             <section className="dash-panel recent-panel rise"><div className="panel-heading"><div><p className="eyebrow">SUIVI EN TEMPS RÉEL</p><h2>Dernières expéditions</h2></div>
               <button className="text-action" onClick={() => setTab('colis')}>Tout voir <span>↗</span></button></div>
-              {recentParcels.length ? <div className="parcel-list">{recentParcels.map(c => <button className="dash-parcel" key={c.id} onClick={() => { setQ(c.ref); setTab('colis'); }}>
-                <span className={'parcel-icon ' + (c.statut === 'Arrivé' ? 'arrived' : c.statut === 'Retiré' ? 'picked' : '')}>↗</span>
-                <span className="parcel-info"><b>{c.ref} <small>{c.nom}</small></b><small>{c.cartons} carton(s) · {c.cbm} CBM</small></span>
-                <span className={'parcel-status ' + (c.statut === 'Arrivé' ? 'arrived' : c.statut === 'Retiré' ? 'picked' : '')}><i/>{c.statut}</span>
-                <span className="parcel-balance">{fmt(reste(c))}<small>FCFA à régler</small></span><span className="parcel-arrow">→</span>
-              </button>)}</div> : <div className="dash-empty"><span>↗</span><b>Tout commence ici</b><p>Enregistrez votre premier colis pour suivre son parcours.</p>{can('colis.creer') && <button onClick={() => { setTab('colis'); setOpen(true); }}>Créer un colis</button>}</div>}
+              <UserItemCollection screenKey="accueil-colis" defaultMode="list" items={recentParcels}
+                getKey={parcel => parcel.id} label="Dernières expéditions"
+                renderListRow={parcel => renderRecentParcel(parcel, false)}
+                renderIconCard={parcel => renderRecentParcel(parcel, true)}/>
+              {recentParcels.length === 0 && can('colis.creer') && <button onClick={() => { setTab('colis'); setOpen(true); }}>Créer un colis</button>}
             </section>
             <section className="dash-panel status-panel rise"><div className="panel-heading"><div><p className="eyebrow">FLUX LOGISTIQUE</p><h2>État des colis</h2></div><span className="live-tag"><i/> EN DIRECT</span></div>
               <div className="status-total"><b>{d.colis.length}</b><span>expéditions au total</span></div>
@@ -892,7 +1294,11 @@ export default function App() {
               <div className="status-legend">{STAT.map((status, index) => <button key={status} onClick={() => { setFilters({ ...filters, status }); setTab('colis'); }}>
                 <i className={'legend-dot dot-' + index}/><span>{status}</span><b>{statusCounts[status]}</b></button>)}</div>
               <div className="activity-mini"><div className="activity-mini-heading"><b>Activité récente</b>{can('journal.voir') && <button onClick={() => setTab('journal')}>Journal ↗</button>}</div>
-                {recentActivity.length ? recentActivity.map(item => <div className="activity-line" key={item.id}><span/><p><b>{item.utilisateur}</b> {item.action.toLowerCase()}<small>{item.element}</small></p></div>) : <p className="activity-empty">Les événements apparaîtront ici.</p>}</div>
+                  <UserItemCollection screenKey="accueil-activite" defaultMode="list" items={recentActivity}
+                    getKey={item => item.id} label="Activité récente"
+                    renderListRow={item => renderActivity(item, false)}
+                    renderIconCard={item => renderActivity(item, true)}/>
+                </div>
             </section>
           </div>
         </>}
@@ -911,7 +1317,9 @@ export default function App() {
                 <option value="" disabled>Choisir la voie</option><option value="maritime">Maritime</option><option value="aerien">Aérien</option>
               </select></label>}
             <input name="nom" placeholder="Nom du client" required defaultValue={d.colis.find(x => x.id === editId)?.nom || selectedClient?.nom || ''}/>
-            <input name="tel" placeholder="Téléphone" required defaultValue={d.colis.find(x => x.id === editId)?.tel || selectedClient?.tel || ''}/>
+            <input name="tel" type="tel" placeholder="Téléphone" required
+              onBlur={event => { const phone = normalizePhone(event.currentTarget.value); if (phone) event.currentTarget.value = phone; }}
+              defaultValue={d.colis.find(x => x.id === editId)?.tel || selectedClient?.tel || ''}/>
             <input name="cartons" type="number" min="1" placeholder="Cartons" defaultValue={d.colis.find(x => x.id === editId)?.cartons || ''}/>
             <input name="cbm" type="number" step="0.01" min="0" placeholder="CBM" required defaultValue={d.colis.find(x => x.id === editId)?.cbm || ''}/>
             <input name="pu" type="number" placeholder={'Prix du CBM (' + fmt(d.settings.prixCbm) + ')'} defaultValue={d.colis.find(x => x.id === editId)?.pu || ''}/>
@@ -919,19 +1327,32 @@ export default function App() {
             <input name="arrivee" type="date" aria-label="Arrivée probable" defaultValue={d.colis.find(x => x.id === editId)?.arrivee || ''}/>
             <button>{editId ? 'Enregistrer les modifications' : 'Enregistrer le colis'}</button>
           </form></Panel>}
-          {list.length === 0 && <p className="empty rise">{isStorekeeper ? 'Aucun colis à traiter.' : 'Aucun colis. Utilisez « Nouveau colis » pour enregistrer le premier.'}</p>}
-          {list.map(c => <div className={'card colis rise' + (c.id === lastId ? ' fresh' : '')} key={c.id}>
-            <div><b>{c.ref}</b> · {c.nom} · {c.tel}<br/>{c.cartons} carton(s) · {c.cbm} CBM · <b>{fmt(c.montant)} FCFA</b>
-              {frais(c) > 0 && <> · magasinage {fmt(frais(c))} FCFA</>} · reste {fmt(reste(c))} FCFA<br/>
-              <small>{TRANSPORTS[c.transport] || 'Voie non précisée'} · {c.statut}{c.dateArrivee ? ' · arrivé le ' + dt(c.dateArrivee) : ''}{frais(c) > 0 ? ' · ' + storageInfo(c, d.settings).days + ' jour(s) de stockage' : ''}</small>
-              <ParcelJournal parcel={c} events={d.colisEvents} users={d.users} onAddNote={addParcelNote}/></div>
-            <div className="acts"><select aria-label={'Statut ' + c.ref} value={c.statut} disabled={!canChangeParcel(c)} onChange={e => changeStatus(c, e.target.value)}>{STAT.map(s => <option key={s}>{s}</option>)}</select>
-              {canEditParcel(c) && <button className="sec" onClick={() => { setEditId(c.id); setOpen(true); window.scrollTo({ top: 0, behavior: 'smooth' }); }}>Modifier</button>}
-              {can('reglages.modifier') && c.statut === 'Arrivé' && frais(c) > remise(c) && <button className="sec" onClick={() => grantDiscount(c)}>Accorder une remise</button>}
-              {can('whatsapp.envoyer') && c.statut === 'Arrivé' && <a className="button-link" href={whatsappLink(c)} target="_blank" rel="noopener noreferrer">WhatsApp</a>}
-              {can('devis.creer') && canOperateParcel(c) && <button className="sec" onClick={() => makeDoc(c, 'devis')}>Créer un devis</button>}
-              {can('recu.creer') && reste(c) > 0 && <button onClick={() => makeDoc(c, 'recu')}>Encaisser (reçu)</button>}
-            </div></div>)}
+          <UserItemCollection screenKey="colis" defaultMode="list" items={list} getKey={c => c.id}
+            label="Liste des colis" emptyMessage="Aucun élément pour le moment."
+            renderListRow={c => <div className={'collection-entry' + (c.id === lastId ? ' fresh' : '')}>
+              <span className="collection-entry__icon" aria-hidden="true">▤</span>
+              <div className="collection-entry__body">
+                <b className="collection-entry__title">{c.ref} · {c.nom}</b>
+                <span className="collection-entry__secondary">{c.tel} · {TRANSPORTS[c.transport] || 'Voie non précisée'}</span>
+                {parcelAmounts(c)}
+                <span className="collection-entry__secondary">
+                  {c.dateArrivee ? 'Arrivé le ' + dt(c.dateArrivee) : ''}
+                  {frais(c) > 0 ? ' · ' + storageInfo(c, d.settings).days + ' jour(s) de stockage' : ''}
+                </span>
+                <ParcelJournal parcel={c} events={d.colisEvents} users={d.users} onAddNote={addParcelNote} canAddNote={can('colis.note')}/>
+              </div>
+              <span className="collection-entry__status">{c.statut}</span>
+              {parcelActions(c)}
+            </div>}
+            renderIconCard={c => <div className={'collection-entry collection-entry--icon' + (c.id === lastId ? ' fresh' : '')}>
+              <span className="collection-entry__icon" aria-hidden="true">▤</span>
+              <b className="collection-entry__title">{c.ref}</b>
+              <span className="collection-entry__secondary">{c.nom} · {c.tel}</span>
+              {parcelAmounts(c)}
+              <span className="collection-entry__status">{c.statut}</span>
+              <ParcelJournal parcel={c} events={d.colisEvents} users={d.users} onAddNote={addParcelNote} canAddNote={can('colis.note')}/>
+              {parcelActions(c)}
+            </div>}/>
         </>}
 
         {tab === 'conteneurs' && can('conteneur.lire') && <>
@@ -959,28 +1380,10 @@ export default function App() {
               {containerFormError && <p className="container-form-error" role="alert">{containerFormError}</p>}
               <button type="submit">Créer le conteneur</button>
             </form></Panel>}
-            {visibleContainers.length === 0
-              ? <p className="empty rise">Aucun conteneur pour ce filtre.</p>
-              : <div className="container-list">{visibleContainers.map(container => {
-                const metrics = containerMetrics(container);
-                const status = CONTAINER_STATUSES.find(item => item.value === container.statut);
-                return <button type="button" className="container-card card rise" key={container.id} onClick={() => setSelectedContainerId(container.id)}>
-                  <span className="container-card-heading"><b>{container.numero}</b>
-                    <span className={'container-status status-' + container.statut}><i aria-hidden="true"/>{status?.label || container.statut}</span>
-                  </span>
-                  <span className="container-mode">{TRANSPORTS[container.mode] || 'Mode non précisé'}</span>
-                  <span className="container-dates">
-                    <span>Départ : {container.dateDepart ? dt(container.dateDepart) : '—'}</span>
-                    <span>Arrivée prévue : {container.dateArriveePrevue ? dt(container.dateArriveePrevue) : '—'}</span>
-                  </span>
-                  <span className="container-metrics">
-                    <span><b>{metrics.nbColis}</b> colis</span>
-                    <span><b>{MEASURE.format(metrics.poidsTotalKg)}</b> kg</span>
-                    <span><b>{MEASURE.format(metrics.cbmTotal)}</b> CBM</span>
-                  </span>
-                  {(!container.remoteId || !container.synced) && <span className="container-pending">En attente d’envoi</span>}
-                </button>;
-              })}</div>}
+            <UserItemCollection screenKey="conteneurs" defaultMode="icons" items={visibleContainers}
+              getKey={container => container.id} label="Liste des conteneurs"
+              renderListRow={container => renderContainerItem(container, false)}
+              renderIconCard={container => renderContainerItem(container, true)}/>
           </> : <>
             <div className="container-detail-tools rise">
               <button type="button" className="sec" onClick={() => { setSelectedContainerId(''); setShowUnassignedParcels(false); }}>← Tous les conteneurs</button>
@@ -1017,36 +1420,20 @@ export default function App() {
               </div>
               {showUnassignedParcels && <div className="available-parcels">
                 <h3>Colis non affectés</h3>
-                {availableContainerParcels.length
-                  ? availableContainerParcels.map(parcel => <div className="available-parcel" key={parcel.id}>
-                    <span><b>{parcel.ref}</b> · {parcel.nom}<small>{TRANSPORTS[parcel.transport] || 'Voie non précisée'} · {parcel.cartons} unité(s)</small></span>
-                    <button className="sec" onClick={() => assignParcel(selectedContainer, parcel)}>Ajouter</button>
-                  </div>)
-                  : <p>Aucun colis disponible pour ce conteneur.</p>}
+                <UserItemCollection screenKey="colis-disponibles-conteneur" defaultMode="list"
+                  items={availableContainerParcels} getKey={parcel => parcel.id} label="Colis non affectés"
+                  renderListRow={parcel => renderAvailableParcel(parcel, false)}
+                  renderIconCard={parcel => renderAvailableParcel(parcel, true)}/>
               </div>}
-              {selectedContainerParcels.length
-                ? <div className="container-parcel-list">{selectedContainerParcels.map(parcel => <article className="container-parcel" key={parcel.id}>
-                  <div className="container-parcel-heading"><div><b>{parcel.ref}</b><span>{parcel.nom}</span></div>
-                    <small>{parcel.tel}</small></div>
-                  {canEditParcel(parcel) ? <form className="container-parcel-form" onSubmit={event => saveContainerParcel(parcel, event)}>
-                    <label>Nature de l’emballage<select name="emballage" defaultValue={parcel.emballage || ''} required>
-                      <option value="" disabled>Choisir</option>
-                      <option value="caisse">Caisse</option><option value="colis">Colis</option><option value="carton">Carton</option>
-                    </select></label>
-                    <label>Nombre d’unités<input name="cartons" type="number" min="1" step="1" defaultValue={parcel.cartons || 1} required/></label>
-                    <label>Poids (kg)<input name="poidsKg" type="number" min="0" step="0.01" defaultValue={parcel.poidsKg ?? ''} required/></label>
-                    <button type="submit">Enregistrer</button>
-                  </form> : <p className="parcel-container-readonly">
-                    {parcel.emballage ? 'Emballage : ' + parcel.emballage : 'Emballage non renseigné'} · {parcel.cartons} unité(s) · {parcel.poidsKg == null ? 'Poids non renseigné' : MEASURE.format(parcel.poidsKg) + ' kg'}
-                  </p>}
-                  <ParcelJournal parcel={parcel} events={d.colisEvents} users={d.users} onAddNote={addParcelNote}/>
-                </article>)}</div>
-                : <p className="empty">Aucun colis affecté à ce conteneur.</p>}
+              <UserItemCollection screenKey={'colis-conteneur-' + selectedContainer.id} defaultMode="list"
+                items={selectedContainerParcels} getKey={parcel => parcel.id} label="Colis affectés au conteneur"
+                renderListRow={parcel => renderContainerParcel(parcel, false)}
+                renderIconCard={parcel => renderContainerParcel(parcel, true)}/>
             </section>
 
             <section className="card container-events rise">
               <div className="panel-heading"><div><p className="eyebrow">SUIVI</p><h2>Journal des étapes</h2></div></div>
-              <EventTimeline events={selectedContainerEvents} users={d.users}/>
+              <EventTimeline events={selectedContainerEvents} users={d.users} screenKey={'conteneur-' + selectedContainer.id}/>
             </section>
           </>}
         </>}
@@ -1059,42 +1446,260 @@ export default function App() {
             <label>Statut<select value={filters.status} onChange={e => setFilters({ ...filters, status: e.target.value })}><option value="">Tous</option><option>Valide</option><option>Annulé</option></select></label>
             <label>Mode de paiement<select value={filters.mode} onChange={e => setFilters({ ...filters, mode: e.target.value })}><option value="">Tous</option>{PAYMENTS.map(m => <option key={m}>{m}</option>)}</select></label>
             <label>Caissier<input placeholder="Nom du caissier" value={filters.cashier} onChange={e => setFilters({ ...filters, cashier: e.target.value })}/></label></div>
-          {d.docs.length === 0 && <p className="empty rise">Aucun document. Créez un devis ou un reçu depuis un colis.</p>}
-          {filteredDocs.map(x => <div className={'card colis rise' + (x.id === lastId ? ' fresh' : '')} key={x.id}>
-            <div><b>{x.type === 'recu' ? 'Reçu' : 'Devis'} {x.numero}</b> · {x.nom} · {dt(x.date)}{x.annule ? <strong className="err"> · ANNULÉ</strong> : ''}<br/>
-              {x.ref} · {x.type === 'recu' ? 'payé ' + fmt(x.avance) + ' FCFA · ' + (x.modePaiement || '—') : 'total ' + fmt(x.montant) + ' FCFA'} · caissier : {x.par} {x.synced ? '' : '· en attente d’envoi'}</div>
-            <div className="acts"><button className="sec" onClick={() => setView(x)}>Voir / imprimer</button>
-              {!x.annule && ((x.type === 'recu' && can('document.annuler')) || (x.type === 'devis' && can('devis.annuler'))) &&
-                <button className="danger" onClick={() => cancelDoc(x)}>Annuler</button>}</div></div>)}
+          <UserItemCollection screenKey="documents" defaultMode="list" items={filteredDocs} getKey={doc => doc.id}
+            label="Documents" emptyMessage="Aucun élément pour le moment."
+            renderListRow={doc => <div className="collection-entry">
+              <span className="collection-entry__icon" aria-hidden="true">{doc.type === 'recu' ? 'R' : 'D'}</span>
+              <div className="collection-entry__body">
+                <b className="collection-entry__title">{doc.type === 'recu' ? 'Reçu' : 'Devis'} {doc.numero} · {doc.nom}</b>
+                <span className="collection-entry__secondary">{dt(doc.date)} · {doc.ref} · {doc.type === 'recu' ? 'payé ' + fmt(doc.avance) + ' FCFA · ' + (doc.modePaiement || '—') : 'total ' + fmt(doc.montant) + ' FCFA'} · caissier : {doc.par}</span>
+                {!doc.synced && <span className="collection-entry__secondary">En attente d’envoi</span>}
+              </div>
+              <span className={'collection-entry__status status-' + (doc.annule ? 'annule' : 'valide')}>{doc.annule ? 'Annulé' : 'Valide'}</span>
+              <div className="collection-entry__actions"><button className="sec" onClick={() => setView(doc)}>Voir / imprimer</button>
+                {!doc.annule && ((doc.type === 'recu' && can('document.annuler')) || (doc.type === 'devis' && can('devis.annuler'))) &&
+                  <button className="danger" onClick={() => cancelDoc(doc)}>Annuler</button>}</div>
+            </div>}
+            renderIconCard={doc => <div className="collection-entry collection-entry--icon">
+              <span className="collection-entry__icon" aria-hidden="true">{doc.type === 'recu' ? 'R' : 'D'}</span>
+              <b className="collection-entry__title">{doc.type === 'recu' ? 'Reçu' : 'Devis'} {doc.numero}</b>
+              <span className="collection-entry__secondary">{doc.nom} · {dt(doc.date)}</span>
+              <span className="collection-entry__meta">{doc.ref} · {doc.type === 'recu' ? fmt(doc.avance) + ' FCFA · ' + (doc.modePaiement || '—') : fmt(doc.montant) + ' FCFA'}</span>
+              <span className={'collection-entry__status status-' + (doc.annule ? 'annule' : 'valide')}>{doc.annule ? 'Annulé' : 'Valide'}</span>
+              {!doc.synced && <span className="collection-entry__secondary">En attente d’envoi</span>}
+              <div className="collection-entry__actions"><button className="sec" onClick={() => setView(doc)}>Voir / imprimer</button>
+                {!doc.annule && ((doc.type === 'recu' && can('document.annuler')) || (doc.type === 'devis' && can('devis.annuler'))) &&
+                  <button className="danger" onClick={() => cancelDoc(doc)}>Annuler</button>}</div>
+            </div>}/>
         </>}
 
         {tab === 'caisse' && can('cloture.lire') && <>
           {can('cloture.faire') && <form className="card grid rise" onSubmit={createClosure}><label>Date à clôturer<input type="date" value={closureDate} onChange={e => setClosureDate(e.target.value)} required/></label>
             <label>Montant compté (FCFA)<input type="number" min="0" value={counted} onChange={e => setCounted(e.target.value)} required/></label><button>Clôturer ma caisse</button></form>}
-          {d.closures.filter(x => can('cloture.tout_voir') || x.caissierId === user.id).map(x => <div className={'card rise' + (printClosureId === x.id ? ' print-closure' : '')} key={x.id}>
-            <h3>Caisse du {dt(x.date)} · {x.caissier}</h3><p>{x.recus} reçu(s) · attendu {fmt(x.expected)} FCFA · compté {fmt(x.counted)} FCFA · écart <b>{fmt(x.variance)} FCFA</b></p>
-            <div className="payment-totals">{PAYMENTS.map(m => <span key={m}>{m} : {fmt(x.byMode?.[m] || 0)} FCFA</span>)}</div>
-            <button className="sec no-print" onClick={() => { setPrintClosureId(x.id); setTimeout(() => window.print(), 50); }}>Imprimer la fiche</button></div>)}
+          <UserItemCollection screenKey="clotures" defaultMode="list" items={visibleClosures} getKey={closure => closure.id}
+            label="Clôtures de caisse" renderListRow={closure => <div className={'collection-entry' + (printClosureId === closure.id ? ' print-closure' : '')}>
+              <span className="collection-entry__icon" aria-hidden="true">€</span>
+              <div className="collection-entry__body">
+                <b className="collection-entry__title">Caisse du {dt(closure.date)} · {closure.caissier}</b>
+                <span className="collection-entry__secondary">{closure.recus} reçu(s) · attendu {fmt(closure.expected)} FCFA · compté {fmt(closure.counted)} FCFA · écart {fmt(closure.variance)} FCFA</span>
+                <span className="collection-entry__meta">{PAYMENTS.map(mode => mode + ' : ' + fmt(closure.byMode?.[mode] || 0) + ' FCFA').join(' · ')}</span>
+              </div>
+              <span className="collection-entry__status">{closure.variance === 0 ? 'Équilibrée' : 'Écart'}</span>
+              <div className="collection-entry__actions"><button className="sec no-print" onClick={() => { setPrintClosureId(closure.id); setTimeout(() => window.print(), 50); }}>Imprimer la fiche</button></div>
+            </div>}
+            renderIconCard={closure => <div className={'collection-entry collection-entry--icon' + (printClosureId === closure.id ? ' print-closure' : '')}>
+              <span className="collection-entry__icon" aria-hidden="true">€</span>
+              <b className="collection-entry__title">Caisse du {dt(closure.date)}</b>
+              <span className="collection-entry__secondary">{closure.caissier} · {closure.recus} reçu(s)</span>
+              <span className="collection-entry__meta">Attendu {fmt(closure.expected)} · compté {fmt(closure.counted)} · écart {fmt(closure.variance)} FCFA</span>
+              <span className="collection-entry__status">{closure.variance === 0 ? 'Équilibrée' : 'Écart'}</span>
+              <div className="collection-entry__actions"><button className="sec no-print" onClick={() => { setPrintClosureId(closure.id); setTimeout(() => window.print(), 50); }}>Imprimer la fiche</button></div>
+              <div className="payment-totals">{PAYMENTS.map(mode => <span key={mode}>{mode} : {fmt(closure.byMode?.[mode] || 0)} FCFA</span>)}</div>
+            </div>}/>
         </>}
 
         {tab === 'clients' && can('client.lire') && <>
           <div className="tools rise"><input placeholder="Rechercher un client (nom ou téléphone)" aria-label="Rechercher un client" value={q} onChange={e => setQ(e.target.value)}/>
             {selectedClient && <button className="sec" onClick={() => setSelectedClient(null)}>Retour à la liste</button>}</div>
-          {!selectedClient && visibleClients.filter(c => (c.nom + c.tel).toLowerCase().includes(q.toLowerCase())).map(c => {
-            const parcels = d.colis.filter(x => canSeeParcel(x) && (x.clientId === c.id || x.tel === c.tel));
-            return <button key={c.id} className="card client-row rise" onClick={() => setSelectedClient(c)}><b>{c.nom}</b> · {c.tel} · {parcels.length} colis · dû {fmt(parcels.reduce((s, x) => s + reste(x), 0))} FCFA</button>;
-          })}
+          {!selectedClient && <UserItemCollection screenKey="clients" defaultMode="icons"
+            items={visibleClients.filter(c => (c.nom + c.tel).toLowerCase().includes(q.toLowerCase()))}
+            getKey={client => client.id} label="Clients" renderListRow={client => {
+              const parcels = d.colis.filter(x => canSeeParcel(x) && (x.clientId === client.id || x.tel === client.tel));
+              return <button className="collection-entry collection-entry__button" onClick={() => setSelectedClient(client)}>
+                <IdentityMark id={client.id} name={client.nom}/>
+                <span className="collection-entry__body"><b className="collection-entry__title">{client.nom}</b>
+                  <span className="collection-entry__secondary">{client.tel} · {parcels.length} colis · dû {fmt(parcels.reduce((sum, parcel) => sum + reste(parcel), 0))} FCFA</span></span>
+                <span className="collection-entry__icon" aria-hidden="true">→</span>
+              </button>;
+            }} renderIconCard={client => {
+              const parcels = d.colis.filter(x => canSeeParcel(x) && (x.clientId === client.id || x.tel === client.tel));
+              return <button className="collection-entry collection-entry--icon collection-entry__button" onClick={() => setSelectedClient(client)}>
+                <IdentityMark id={client.id} name={client.nom}/>
+                <b className="collection-entry__title">{client.nom}</b>
+                <span className="collection-entry__secondary">{client.tel}</span>
+                <span className="collection-entry__meta">{parcels.length} colis · dû {fmt(parcels.reduce((sum, parcel) => sum + reste(parcel), 0))} FCFA</span>
+              </button>;
+            }}/>}
           {selectedClient && <section className="card rise"><h2>{selectedClient.nom}</h2><p>{selectedClient.tel}</p>
             {can('colis.creer') && !isStorekeeper && <button onClick={() => { setTab('colis'); setEditId(null); setOpen(true); }}>Nouveau colis</button>}
-            <h3>Colis et paiements</h3>
-            {d.colis.filter(x => canSeeParcel(x) && (x.clientId === selectedClient.id || x.tel === selectedClient.tel)).map(c => <div className="history-item" key={c.id}>
-              <b>{c.ref}</b> · {c.statut} · reste {fmt(reste(c))} FCFA
-              {d.docs.filter(x => x.type === 'recu' && x.colisId === c.id).map(x => <p key={x.id}>{dt(x.date)} · reçu {x.numero} · {fmt(x.avance)} FCFA · {x.modePaiement}{x.annule ? ' · ANNULÉ' : ''}</p>)}
-            </div>)}
-            <strong>Total dû : {fmt(d.colis.filter(x => canSeeParcel(x) && (x.clientId === selectedClient.id || x.tel === selectedClient.tel)).reduce((s, x) => s + reste(x), 0))} FCFA</strong>
+            <h3>Colis</h3>
+            <UserItemCollection screenKey={'client-colis-' + selectedClient.id} defaultMode="list"
+              items={selectedClientParcels} getKey={parcel => parcel.id} label="Historique des colis du client"
+              renderListRow={parcel => <div className="collection-entry">
+                <span className="collection-entry__icon" aria-hidden="true">▤</span>
+                <div className="collection-entry__body"><b className="collection-entry__title">{parcel.ref}</b>
+                  <span className="collection-entry__secondary">{parcel.statut} · reste {fmt(reste(parcel))} FCFA</span></div>
+                <span className="collection-entry__status">{parcel.statut}</span>
+              </div>}
+              renderIconCard={parcel => <div className="collection-entry collection-entry--icon">
+                <span className="collection-entry__icon" aria-hidden="true">▤</span>
+                <b className="collection-entry__title">{parcel.ref}</b>
+                <span className="collection-entry__secondary">{parcel.statut}</span>
+                <span className="collection-entry__meta">Reste {fmt(reste(parcel))} FCFA</span>
+              </div>}/>
+            <h3>Paiements</h3>
+            <UserItemCollection screenKey={'client-paiements-' + selectedClient.id} defaultMode="list"
+              items={selectedClientReceipts} getKey={receipt => receipt.id} label="Historique des paiements du client"
+              renderListRow={receipt => <div className="collection-entry">
+                <span className="collection-entry__icon" aria-hidden="true">R</span>
+                <div className="collection-entry__body"><b className="collection-entry__title">Reçu {receipt.numero}</b>
+                  <span className="collection-entry__secondary">{dt(receipt.date)} · {receipt.modePaiement || '—'}{receipt.annule ? ' · ANNULÉ' : ''}</span></div>
+                <span className="collection-entry__trailing">{fmt(receipt.avance)} FCFA</span>
+              </div>}
+              renderIconCard={receipt => <div className="collection-entry collection-entry--icon">
+                <span className="collection-entry__icon" aria-hidden="true">R</span>
+                <b className="collection-entry__title">Reçu {receipt.numero}</b>
+                <span className="collection-entry__secondary">{dt(receipt.date)} · {receipt.modePaiement || '—'}</span>
+                <span className="collection-entry__meta">{fmt(receipt.avance)} FCFA{receipt.annule ? ' · ANNULÉ' : ''}</span>
+              </div>}/>
+            <strong>Total dû : {fmt(selectedClientDue)} FCFA</strong>
           </section>}
-          {!selectedClient && visibleClients.length === 0 && <p className="empty rise">Aucun client enregistré.</p>}
         </>}
+
+        {tab === 'clientAccess' && (canImportClients || canManageClientAccess) && <section className="client-access-area rise">
+          {canImportClients && <section className="card client-import-panel">
+            <h2>Importer des clients</h2>
+            <label htmlFor="client-import-text">Collez les colonnes Nom et Téléphone</label>
+            <textarea id="client-import-text" rows="5" value={clientImportText}
+              onChange={event => setClientImportSource(event.target.value)}
+              placeholder={'Nom\tTéléphone\nAmina Tchoumi\t+237 690 00 00 00'}/>
+            <label>Ou choisir un fichier CSV
+              <input type="file" accept=".csv,text/csv,text/tab-separated-values" onChange={readClientImportFile}/>
+            </label>
+            {clientImportPreview && <>
+              <div className="client-import-counts" aria-live="polite">
+                <span>{clientImportPreview.filter(row => row.status === 'valid').length} ligne(s) valide(s)</span>
+                <span>{clientImportPreview.filter(row => row.status === 'duplicate').length} doublon(s)</span>
+                <span>{clientImportPreview.filter(row => row.status === 'invalid').length} invalide(s)</span>
+              </div>
+              <UserItemCollection screenKey="client-import-preview" defaultMode="list"
+                items={clientImportPreview} getKey={row => row.line} label="Aperçu de l’import"
+                emptyMessage="Aucune ligne à afficher."
+                renderListRow={row => <div className="collection-entry client-import-row">
+                  <span className="collection-entry__icon" aria-hidden="true">{row.status === 'valid' ? '✓' : row.status === 'duplicate' ? '!' : '×'}</span>
+                  <div className="collection-entry__body"><b className="collection-entry__title">Ligne {row.line} · {row.nom || 'Nom manquant'}</b>
+                    <span className="collection-entry__secondary">{row.tel || 'Téléphone manquant'}</span>
+                    {row.reason && <span className="client-import-reason">{row.reason}</span>}</div>
+                  <span className={'collection-entry__status status-' + (row.status === 'valid' ? 'valide' : 'annule')}>
+                    {row.status === 'valid' ? 'Valide' : row.status === 'duplicate' ? 'Doublon' : 'Invalide'}</span>
+                </div>}
+                renderIconCard={row => <div className="collection-entry collection-entry--icon client-import-row">
+                  <span className="collection-entry__icon" aria-hidden="true">{row.status === 'valid' ? '✓' : row.status === 'duplicate' ? '!' : '×'}</span>
+                  <b className="collection-entry__title">Ligne {row.line} · {row.nom || 'Nom manquant'}</b>
+                  <span className="collection-entry__secondary">{row.tel || 'Téléphone manquant'}</span>
+                  <span className={'collection-entry__status status-' + (row.status === 'valid' ? 'valide' : 'annule')}>
+                    {row.status === 'valid' ? 'Valide' : row.status === 'duplicate' ? 'Doublon' : 'Invalide'}</span>
+                  {row.reason && <span className="client-import-reason">{row.reason}</span>}
+                </div>}/>
+              <button onClick={importClientBatch} disabled={!user.remote || clientImportBusy || !clientImportPreview.some(row => row.status === 'valid')}>
+                {clientImportBusy ? 'Import en cours…' : 'Confirmer l’import'}
+              </button>
+            </>}
+          </section>}
+
+          <section className="card client-access-list-panel">
+            <div className="panel-heading"><div><p className="eyebrow">ESPACE CLIENT</p><h2>Accès clients</h2></div>
+              <span>{clientAccessRows.length} client(s)</span></div>
+            {clientAccessError && <p className="client-access-error" role="alert">{clientAccessError}</p>}
+            {!user.remote && <p className="client-access-error" role="status">Cette fonction nécessite une connexion active.</p>}
+            <div className="tools client-access-tools">
+              <label>Rechercher un client<input type="search" value={clientAccessSearch}
+                onChange={event => setClientAccessSearch(event.target.value)} placeholder="Nom ou téléphone"/></label>
+              <label>État de l’accès<select value={clientAccessStatus} onChange={event => setClientAccessStatus(event.target.value)}>
+                <option value="">Tous</option><option value="aucun">Aucun</option><option value="actif">Actif</option>
+                <option value="a_changer">À changer</option><option value="desactive">Désactivé</option>
+              </select></label>
+            </div>
+            {canManageClientAccess && clientAccessWithoutCredentials.length > 0 && <div className="client-access-select-all">
+              <label><input type="checkbox" checked={clientAccessWithoutCredentials.every(row => selectedAccessClients.includes(row.client_id))}
+                onChange={event => setSelectedAccessClients(event.target.checked
+                  ? Array.from(new Set([...selectedAccessClients, ...clientAccessWithoutCredentials.map(row => row.client_id)]))
+                  : selectedAccessClients.filter(id => !clientAccessWithoutCredentials.some(row => row.client_id === id)))}/>
+                Sélectionner les clients sans accès</label>
+              <button disabled={!selectedClientsWithoutCredentials.length || !user.remote}
+                onClick={() => {
+                  if (selectedClientsWithoutCredentials.length && window.confirm(`Générer les accès de ${selectedClientsWithoutCredentials.length} client(s) sélectionné(s) ?`)) {
+                    issueClientAccess(selectedClientsWithoutCredentials);
+                  }
+                }}>Générer les accès ({selectedClientsWithoutCredentials.length})</button>
+            </div>}
+            <UserItemCollection screenKey="client-access-list" defaultMode="icons"
+              items={clientAccessLoading ? null : filteredClientAccessRows}
+              getKey={client => client.client_id} label="Liste des accès clients"
+              renderListRow={client => {
+                const status = { aucun: 'Aucun accès', actif: 'Actif', a_changer: 'À changer', desactive: 'Désactivé' }[client.acces] || 'Aucun accès';
+                return <div className="collection-entry client-access-item">
+                  {canManageClientAccess && client.acces === 'aucun' && <label className="client-access-checkbox">
+                    <input type="checkbox" checked={selectedAccessClients.includes(client.client_id)}
+                      aria-label={'Sélectionner ' + client.nom}
+                      onChange={event => setSelectedAccessClients(current => event.target.checked
+                        ? [...new Set([...current, client.client_id])]
+                        : current.filter(id => id !== client.client_id))}/>
+                  </label>}
+                  <IdentityMark id={client.client_id} name={client.nom}/>
+                  <div className="collection-entry__body"><b className="collection-entry__title">{client.nom}</b>
+                    <span className="collection-entry__secondary">{client.tel}</span></div>
+                  <span className="collection-entry__status">{status}</span>
+                  {canManageClientAccess && <div className="collection-entry__actions">
+                    {client.acces !== 'aucun' && <button className="sec" onClick={() => resetClientAccess(client)}>Réinitialiser</button>}
+                    {['actif', 'a_changer'].includes(client.acces) && <button className="danger" onClick={() => disableClientAccess(client)}>Désactiver</button>}
+                  </div>}
+                </div>;
+              }}
+              renderIconCard={client => {
+                const status = { aucun: 'Aucun accès', actif: 'Actif', a_changer: 'À changer', desactive: 'Désactivé' }[client.acces] || 'Aucun accès';
+                return <div className="collection-entry collection-entry--icon client-access-item">
+                  {canManageClientAccess && client.acces === 'aucun' && <label className="client-access-checkbox">
+                    <input type="checkbox" checked={selectedAccessClients.includes(client.client_id)}
+                      aria-label={'Sélectionner ' + client.nom}
+                      onChange={event => setSelectedAccessClients(current => event.target.checked
+                        ? [...new Set([...current, client.client_id])]
+                        : current.filter(id => id !== client.client_id))}/>
+                  </label>}
+                  <IdentityMark id={client.client_id} name={client.nom}/>
+                  <b className="collection-entry__title">{client.nom}</b>
+                  <span className="collection-entry__secondary">{client.tel}</span>
+                  <span className="collection-entry__status">{status}</span>
+                  {canManageClientAccess && <div className="collection-entry__actions">
+                    {client.acces !== 'aucun' && <button className="sec" onClick={() => resetClientAccess(client)}>Réinitialiser</button>}
+                    {['actif', 'a_changer'].includes(client.acces) && <button className="danger" onClick={() => disableClientAccess(client)}>Désactiver</button>}
+                  </div>}
+                </div>;
+              }}/>
+          </section>
+
+          {(generatedAccesses.length > 0 || generatedAccessFailures.length > 0) && <section className={'card client-access-result' + (printingAccess ? ' print-client-access' : '')}>
+            <div className="panel-heading client-access-screen-only">
+              <div><p className="eyebrow">INFORMATIONS TEMPORAIRES</p><h2>Accès générés</h2></div>
+              <button className="sec" onClick={() => { setGeneratedAccesses([]); setGeneratedAccessFailures([]); }}>Fermer</button>
+            </div>
+            {generatedAccesses.length > 0 && <p className="client-access-screen-only"><strong>Notez ces mots de passe maintenant : ils ne seront plus affichés.</strong></p>}
+            {generatedAccessFailures.length > 0 && <div className="client-access-failures client-access-screen-only" role="status">
+              <h3>Accès non générés</h3>
+              {generatedAccessFailures.map(failure => <p key={failure.client_id}>{failure.nom} : {failure.raison}</p>)}
+            </div>}
+            <div className="client-access-screen-only client-access-result-table">
+              {generatedAccesses.map(access => <article className="client-access-credential" key={access.client_id}>
+                <IdentityMark id={access.client_id} name={access.nom}/>
+                <div><b>{access.nom}</b><span>Identifiant : {access.identifiant}</span><strong>Mot de passe : {access.mot_de_passe}</strong></div>
+                <button className="sec" onClick={() => copyClientAccessMessage(access)}>Copier le message</button>
+              </article>)}
+            </div>
+            <div className="client-access-print-sheets" aria-hidden="true">
+              {generatedAccesses.map(access => <article className="credential-print-sheet" key={access.client_id}>
+                <h2>Kamga Cargo · Accès client</h2><p>{access.nom}</p>
+                <p>Identifiant : <strong>{access.identifiant}</strong></p>
+                <p>Mot de passe : <strong>{access.mot_de_passe}</strong></p>
+                <p>Connectez-vous sur {CLIENT_PORTAL_URL}, puis changez ce mot de passe.</p>
+              </article>)}
+            </div>
+            {generatedAccesses.length > 0 && <div className="acts no-print client-access-screen-only">
+              <button onClick={printClientAccessCards}>Imprimer la fiche</button>
+              <button className="sec" onClick={downloadClientAccessCsv}>Télécharger en CSV</button>
+              <button className="danger" onClick={() => { setGeneratedAccesses([]); setGeneratedAccessFailures([]); }}>Effacer les mots de passe</button>
+            </div>}
+          </section>}
+        </section>}
 
         {tab === 'reports' && can('rapports.voir') && <section className="report-area rise">
           <div className="tools no-print"><label>Période<select value={reportPeriod} onChange={e => setReportPeriod(e.target.value)}>
@@ -1115,8 +1720,11 @@ export default function App() {
 
         {tab === 'journal' && can('journal.voir') && <>
           <div className="tools rise"><input type="search" placeholder="Filtrer par utilisateur, action ou élément" value={activityFilter} onChange={e => setActivityFilter(e.target.value)}/></div>
-          {d.activity.filter(x => (x.utilisateur + x.action + x.element).toLowerCase().includes(activityFilter.toLowerCase())).map(x =>
-            <div className="card rise" key={x.id}><b>{new Date(x.date).toLocaleString('fr-FR')}</b> · {x.utilisateur}<br/>{x.action} — {x.element}</div>)}
+          <UserItemCollection screenKey="journal" defaultMode="list"
+            items={d.activity.filter(item => (item.utilisateur + item.action + item.element).toLowerCase().includes(activityFilter.toLowerCase()))}
+            getKey={item => item.id} label="Journal d’activité"
+            renderListRow={item => renderActivity(item, false)}
+            renderIconCard={item => renderActivity(item, true)}/>
         </>}
 
         {tab === 'users' && can('utilisateurs.gerer') && <>
@@ -1124,44 +1732,16 @@ export default function App() {
           {user.remote && <>
             <h2>Demandes en attente</h2>
             {registrationError && <p className="card err" role="alert">Impossible d’actualiser les demandes : {registrationError}</p>}
-            {pendingRegistrations.map(profile => <div className="card colis rise" key={profile.id}>
-              <div><b>{profile.nom}</b> · {profile.login} · En attente de validation</div>
-              <div className="acts">
-                {isAdmin ? <>
-                  <select aria-label={'Poste pour ' + profile.nom} value={approvalPostes[profile.id] || ''} onChange={event => setApprovalPostes(prev => ({ ...prev, [profile.id]: event.target.value }))}>
-                    <option value="">Choisir un poste</option>
-                    {d.postes.map(poste => <option key={poste.id} value={poste.id}>{poste.nom}</option>)}
-                  </select>
-                  <button onClick={() => reviewRegistration(profile, true)}>Valider</button>
-                  <button className="danger" onClick={() => reviewRegistration(profile, false)}>Refuser</button>
-                </> : <span>Seul l’administrateur peut traiter les demandes.</span>}
-              </div>
-            </div>)}
-            {pendingRegistrations.length === 0 && <p className="empty rise">Aucune demande en attente.</p>}
+            <UserItemCollection screenKey="demandes-en-attente" defaultMode="icons" items={pendingRegistrations}
+              getKey={profile => profile.id} label="Demandes en attente"
+              renderListRow={profile => renderPendingProfile(profile, false)}
+              renderIconCard={profile => renderPendingProfile(profile, true)}/>
           </>}
           <h2>Comptes</h2>
-          {d.users.map(profile => {
-            const draft = userEdits[profile.id] || {};
-            const statusLabel = profile.status === 'pending' ? 'en attente'
-              : profile.status === 'rejected' ? 'refusé'
-                : profile.status === 'disabled' ? 'désactivé' : 'actif';
-            return <div className="card user-admin-card rise" key={profile.id}>
-              <div className="user-admin-fields">
-                <label>Nom<input value={draft.nom ?? profile.nom} disabled={!isAdmin}
-                  onChange={event => setUserEdits(prev => ({ ...prev, [profile.id]: { ...prev[profile.id], nom: event.target.value } }))}/></label>
-                <label>Adresse e-mail<input value={profile.login} readOnly/></label>
-                <label>Poste<select value={draft.posteId ?? profile.posteId ?? ''} required disabled={!isAdmin || ['pending', 'rejected'].includes(profile.status)}
-                  onChange={event => setUserEdits(prev => ({ ...prev, [profile.id]: { ...prev[profile.id], posteId: event.target.value } }))}>
-                  <option value="" disabled>Choisir un poste</option>{d.postes.map(poste => <option key={poste.id} value={poste.id}>{poste.nom}</option>)}
-                </select></label>
-              </div>
-              <div className="user-admin-actions"><span>État : <b>{statusLabel}</b> · {profile.posteName || 'Aucun poste'}</span>
-                {isAdmin && ['active', 'disabled'].includes(profile.status) && <button className="sec" onClick={() => saveUserChanges(profile)}>Enregistrer</button>}
-                {isAdmin && profile.status === 'disabled' && <button onClick={() => toggleUserStatus(profile)}>Réactiver</button>}
-                {isAdmin && profile.status === 'active' && profile.id !== user.id && <button className="danger" onClick={() => toggleUserStatus(profile)}>Désactiver</button>}
-              </div>
-            </div>;
-          })}
+          <UserItemCollection screenKey="utilisateurs" defaultMode="icons" items={d.users}
+            getKey={profile => profile.id} label="Comptes utilisateurs"
+            renderListRow={profile => renderUserProfile(profile, false)}
+            renderIconCard={profile => renderUserProfile(profile, true)}/>
           {!isAdmin && <p className="card">La modification des comptes est réservée à l’administrateur.</p>}
           {can('reglages.modifier') && <>
             <label className="card rise">Prix du CBM par défaut (FCFA)<input type="number" value={d.settings.prixCbm} onChange={e => upd(n => { n.settings.prixCbm = +e.target.value || 0; n.settingsDirty = true; })} onBlur={() => logSettingChange('prix du CBM')}/></label>
@@ -1210,10 +1790,10 @@ export default function App() {
             </fieldset>)}
           </section>}
           <h2>Postes enregistrés</h2>
-          {d.postes.map(poste => <div className="card colis rise" key={poste.id}>
-            <div><b>{poste.nom}</b>{poste.systeme ? ' · Poste système' : ''}<br/><small>{poste.description || 'Aucune description'} · Portée : {poste.portee || 'tout'}</small></div>
-            {!poste.systeme && <button className="danger" onClick={() => deletePoste(poste)}>Supprimer</button>}
-          </div>)}
+          <UserItemCollection screenKey="postes" defaultMode="icons" items={d.postes}
+            getKey={poste => poste.id} label="Postes"
+            renderListRow={poste => renderPoste(poste, false)}
+            renderIconCard={poste => renderPoste(poste, true)}/>
         </>}
       </main><Footer/>
     </div>
@@ -1232,5 +1812,5 @@ export default function App() {
       <button className="sec" onClick={closeView}>Fermer</button></div>
       {view.type === 'recu' ? <Recu d={view} t={ticket} logo={d.settings.logo} qrUrl={trackingUrl(view.ref)}/> :
         <Devis d={view} t={ticket} logo={d.settings.logo} qrUrl={trackingUrl(view.ref)}/>}</div>}
-  </div>;
+  </div></ViewModeProvider>;
 }

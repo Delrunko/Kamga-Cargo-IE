@@ -13,6 +13,8 @@ export const PERMISSION_CATALOG = [
   { key: 'document.annuler', libelle: 'Annuler un reçu', groupe: 'Documents' },
   { key: 'client.lire', libelle: 'Consulter les clients', groupe: 'Clients' },
   { key: 'client.gerer', libelle: 'Gérer les clients', groupe: 'Clients' },
+  { key: 'client.importer', libelle: 'Importer des clients', groupe: 'Clients' },
+  { key: 'client.acces', libelle: 'Gérer les accès clients', groupe: 'Clients' },
   { key: 'conteneur.lire', libelle: 'Consulter les conteneurs', groupe: 'Conteneurs' },
   { key: 'conteneur.creer', libelle: 'Créer un conteneur', groupe: 'Conteneurs' },
   { key: 'conteneur.statut', libelle: 'Changer le statut d’un conteneur', groupe: 'Conteneurs' },
@@ -38,6 +40,7 @@ export const LOCAL_ROLE_PERMISSIONS = {
   secretaire: [
     'tableau.voir', 'colis.lire', 'colis.creer', 'colis.modifier', 'colis.statut', 'colis.note',
     'devis.voir', 'devis.creer', 'recu.voir', 'recu.creer', 'client.lire', 'client.gerer',
+    'client.importer', 'client.acces',
     'conteneur.lire', 'conteneur.creer', 'conteneur.statut', 'cloture.lire', 'cloture.tout_voir',
     'cloture.faire', 'rapports.voir', 'journal.voir', 'journal.ecrire', 'utilisateurs.gerer',
     'whatsapp.envoyer', 'imprimante.utiliser'

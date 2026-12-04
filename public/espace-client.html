@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Espace client · Kamga Cargo</title>
+<style>
+:root{
+  --ink:#12261f; --muted:#5b6b64; --line:#d6dfda; --paper:#eef2f0; --card:#ffffff;
+  --green:#0b6b53; --green-soft:#dcefe8; --gold:#e3a93b; --gold-soft:#fbefd2;
+  --red:#cf4a38; --red-soft:#f8e1dd; --grey-soft:#e6ebe8;
+  --radius:14px;
+}
+@media (prefers-color-scheme:dark){
+  :root{
+    --ink:#e8f0ec; --muted:#9db0a7; --line:#2b3d36; --paper:#0f1a16; --card:#16251f;
+    --green:#4cc7a1; --green-soft:#17372d; --gold:#f0be58; --gold-soft:#3a2f14;
+    --red:#ee7a68; --red-soft:#3d1f1b; --grey-soft:#22332c;
+  }
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{
+  margin:0; background:var(--paper); color:var(--ink);
+  font:16px/1.5 "Segoe UI",system-ui,-apple-system,Roboto,"Helvetica Neue",Arial,sans-serif;
+  padding:env(safe-area-inset-top,0) env(safe-area-inset-right,0) env(safe-area-inset-bottom,0) env(safe-area-inset-left,0);
+}
+h1,h2,h3{margin:0; line-height:1.2}
+button,input{font:inherit; color:inherit}
+:focus-visible{outline:3px solid var(--gold); outline-offset:2px}
+.flag{height:6px; background:linear-gradient(90deg,var(--green) 0 60%,var(--gold) 60% 80%,var(--red) 80% 100%)}
+.wrap{max-width:860px; margin:0 auto; padding:16px}
+
+/* Connexion */
+.auth{min-height:100vh; display:grid; place-items:center; padding:16px}
+.auth .card{width:100%; max-width:420px; background:var(--card); border-radius:var(--radius); overflow:hidden; box-shadow:0 10px 30px rgba(10,40,30,.12)}
+.auth .body{padding:24px}
+.auth h1{font-size:28px; letter-spacing:-.01em}
+.lead{color:var(--muted); margin:6px 0 18px}
+label{display:block; font-weight:600; margin:14px 0 6px}
+input[type=text],input[type=tel],input[type=password]{
+  width:100%; padding:13px 14px; border:1px solid var(--line); border-radius:10px; background:var(--card); min-height:48px;
+}
+.btn{
+  min-height:48px; padding:0 18px; border-radius:10px; border:1px solid var(--green);
+  background:var(--green); color:#fff; font-weight:700; cursor:pointer;
+}
+.btn.block{width:100%; margin-top:18px}
+.btn.ghost{background:transparent; color:var(--green)}
+.btn:disabled{opacity:.6; cursor:wait}
+.msg{min-height:22px; margin-top:12px; font-weight:600}
+.msg.err{color:var(--red)}
+.hint{color:var(--muted); font-size:14px; margin:6px 0 0}
+
+/* En-tête du tableau de bord */
+.top{background:var(--card); border-bottom:1px solid var(--line)}
+.top .wrap{display:flex; gap:12px; align-items:center; justify-content:space-between; flex-wrap:wrap}
+.top h1{font-size:22px}
+.top .who{color:var(--muted); font-size:14px}
+.actions{display:flex; gap:8px}
+.actions .btn{min-height:44px}
+
+/* Résumé */
+.summary{display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin:16px 0}
+.summary div{background:var(--card); border:1px solid var(--line); border-radius:var(--radius); padding:12px 14px}
+.summary dt{color:var(--muted); font-size:13px}
+.summary dd{margin:2px 0 0; font-weight:800; font-size:18px}
+.summary .due dd{color:var(--red)}
+.summary .due.zero dd{color:var(--green)}
+
+.bar{display:flex; justify-content:space-between; align-items:center; gap:8px; margin:22px 0 10px; flex-wrap:wrap}
+.bar h2{font-size:19px}
+.seg{display:inline-flex; border:1px solid var(--line); border-radius:10px; overflow:hidden}
+.seg button{min-height:44px; min-width:44px; padding:0 14px; background:var(--card); border:0; cursor:pointer; font-weight:600}
+.seg button[aria-pressed=true]{background:var(--green); color:#fff}
+.updated{color:var(--muted); font-size:13px}
+
+/* Colis */
+.parcels{display:grid; gap:12px}
+.parcels.cards{grid-template-columns:repeat(auto-fill,minmax(300px,1fr))}
+.parcel{background:var(--card); border:1px solid var(--line); border-radius:var(--radius); padding:14px}
+.parcel-head{display:flex; justify-content:space-between; gap:10px; align-items:flex-start}
+.parcel-head h3{font-size:18px; word-break:break-word}
+.pill{display:inline-block; padding:3px 10px; border-radius:99px; font-size:13px; font-weight:700; white-space:nowrap; background:var(--grey-soft)}
+.pill.ok{background:var(--green-soft); color:var(--green)}
+.pill.go{background:var(--gold-soft); color:#8a5d00}
+@media (prefers-color-scheme:dark){.pill.go{color:var(--gold)}}
+.pill.done{background:var(--grey-soft); color:var(--muted)}
+.meta{margin:6px 0 0; color:var(--muted); font-size:15px}
+.price{font-weight:800; font-size:20px; margin:8px 0 0}
+.cont{margin:8px 0 0; font-size:15px}
+.track{list-style:none; display:flex; margin:14px 0 6px; padding:0}
+.track li{flex:1; text-align:center; position:relative; font-size:12px; color:var(--muted); padding-top:22px; min-width:0}
+.track li::before{content:""; position:absolute; top:4px; left:50%; width:14px; height:14px; margin-left:-7px; border-radius:50%; background:var(--grey-soft); border:2px solid var(--line); z-index:1}
+.track li::after{content:""; position:absolute; top:10px; left:-50%; width:100%; height:2px; background:var(--line)}
+.track li:first-child::after{display:none}
+.track li.done{color:var(--ink)}
+.track li.done::before{background:var(--green); border-color:var(--green)}
+.track li.done::after{background:var(--green)}
+.track li.now{font-weight:700}
+.track li.now::before{background:var(--gold); border-color:var(--gold); box-shadow:0 0 0 4px var(--gold-soft)}
+details.hist{margin-top:8px}
+details.hist summary{cursor:pointer; min-height:44px; display:flex; align-items:center; font-weight:600; color:var(--green)}
+.hist ul{margin:0 0 4px; padding-left:18px; color:var(--muted); font-size:14px}
+.hist li{margin:3px 0}
+
+/* Mode liste : lignes dépliables */
+details.row{background:var(--card); border:1px solid var(--line); border-radius:var(--radius)}
+details.row>summary{list-style:none; cursor:pointer; display:grid; grid-template-columns:1fr auto; gap:2px 10px; padding:12px 14px; min-height:56px}
+details.row>summary::-webkit-details-marker{display:none}
+details.row>summary .ref{font-weight:800}
+details.row>summary .sub{color:var(--muted); font-size:14px; grid-column:1}
+details.row>summary .right{grid-column:2; grid-row:1/3; text-align:right; display:flex; flex-direction:column; gap:4px; align-items:flex-end}
+details.row .parcel{border:0; border-top:1px solid var(--line); border-radius:0 0 var(--radius) var(--radius)}
+
+/* Documents */
+.docs{display:grid; gap:8px}
+.doc{background:var(--card); border:1px solid var(--line); border-radius:var(--radius); padding:12px 14px; display:grid; grid-template-columns:1fr auto; gap:2px 10px}
+.doc .n{font-weight:700}
+.doc .s{color:var(--muted); font-size:14px}
+.doc .a{text-align:right; font-weight:700}
+.doc.void{opacity:.6}
+.empty{background:var(--card); border:1px dashed var(--line); border-radius:var(--radius); padding:18px; color:var(--muted)}
+.foot{color:var(--muted); font-size:13px; text-align:center; padding:24px 0 32px}
+
+@media (max-width:520px){
+  .summary{grid-template-columns:1fr}
+  .summary div{display:flex; justify-content:space-between; align-items:baseline}
+  .track li{font-size:11px}
+}
+@media (prefers-reduced-motion:reduce){*{animation:none!important; transition:none!important}}
+</style>
+</head>
+<body>
+<div id="app" aria-live="polite"></div>
+
+<script>
+/* ========= Configuration : à renseigner une seule fois ========= */
+const CONFIG = {
+  url: 'https://cibwyhyqbkygownzidem.supabase.co',
+  key: 'sb_publishable_puYrlCV0ZAMT5Ax2Ra-14Q_nvlpEgxp'
+};
+const REFRESH_MS = 60000;
+const TOKEN_KEY = 'kc_portail_jeton';
+
+/* ========= Utilitaires ========= */
+const $app = document.getElementById('app');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const money = n => (Number(n) || 0).toLocaleString('fr-FR') + '\u00a0FCFA';
+const dateFr = v => { if (!v) return ''; const d = new Date(v); return isNaN(d) ? '' : d.toLocaleDateString('fr-FR'); };
+const dateTimeFr = v => { if (!v) return ''; const d = new Date(v); return isNaN(d) ? '' : d.toLocaleDateString('fr-FR') + ' à ' + d.toLocaleTimeString('fr-FR', {hour:'2-digit', minute:'2-digit'}); };
+const getToken = () => { try { return sessionStorage.getItem(TOKEN_KEY); } catch { return null; } };
+const setToken = t => { try { t ? sessionStorage.setItem(TOKEN_KEY, t) : sessionStorage.removeItem(TOKEN_KEY); } catch {} };
+const getView = () => { try { return localStorage.getItem('kc_portail_vue') === 'list' ? 'list' : 'cards'; } catch { return 'cards'; } };
+const setViewPref = v => { try { localStorage.setItem('kc_portail_vue', v); } catch {} };
+
+const EMBALLAGE = { caisse: 'Caisse', colis: 'Colis', carton: 'Carton' };
+const MODE = { maritime: 'Maritime', aerien: 'Aérien', 'aérien': 'Aérien' };
+const EVENT_LABEL = { affecte: 'Affecté à un conteneur', depart: 'Départ du conteneur', arrivee: 'Arrivée du conteneur', decharge: 'Déchargement', note: 'Information' };
+
+async function rpc(name, body) {
+  if (!CONFIG.url || CONFIG.url.includes('VOTRE-PROJET') || CONFIG.key.includes('VOTRE_CLE')) {
+    throw new Error('config');
+  }
+  let res;
+  try {
+    res = await fetch(CONFIG.url.replace(/\/$/, '') + '/rest/v1/rpc/' + name, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', apikey: CONFIG.key, Authorization: 'Bearer ' + CONFIG.key },
+      body: JSON.stringify(body || {})
+    });
+  } catch (e) { throw new Error('network'); }
+  if (!res.ok) { console.error('Réponse refusée', res.status); throw new Error('server'); }
+  return res.json();
+}
+const friendly = e => e && e.message === 'network'
+  ? 'Connexion impossible. Vérifiez votre réseau puis réessayez.'
+  : 'Le service est momentanément indisponible. Réessayez dans quelques minutes.';
+
+/* ========= Connexion ========= */
+let pendingOld = '';
+let timer = null;
+let data = null;
+let lastUpdate = null;
+
+function showLogin(message) {
+  clearInterval(timer);
+  $app.innerHTML = `
+  <main class="auth"><div class="card"><div class="flag"></div><div class="body">
+    <h1>Kamga Cargo</h1>
+    <p class="lead">Suivez vos colis et vos paiements.</p>
+    <form id="f" autocomplete="on">
+      <label for="tel">Numéro de téléphone</label>
+      <input id="tel" name="username" type="tel" inputmode="tel" autocomplete="username" required>
+      <label for="pw">Mot de passe</label>
+      <input id="pw" name="password" type="password" autocomplete="current-password" required>
+      <button class="btn block" id="go" type="submit">Se connecter</button>
+      <p class="msg err" id="m" role="alert">${esc(message || '')}</p>
+    </form>
+    <p class="hint">Vos identifiants vous sont remis par l’agence. Mot de passe oublié : contactez-nous.</p>
+  </div></div></main>`;
+  document.getElementById('f').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const go = document.getElementById('go'), m = document.getElementById('m');
+    const tel = document.getElementById('tel').value, pw = document.getElementById('pw').value;
+    go.disabled = true; go.textContent = 'Connexion…'; m.textContent = '';
+    try {
+      const r = await rpc('client_connexion', { p_identifiant: tel, p_mot_de_passe: pw });
+      if (r.erreur) { m.textContent = r.erreur; }
+      else { setToken(r.jeton); pendingOld = pw; return r.doit_changer ? showChange() : loadDashboard(); }
+    } catch (e) { m.textContent = friendly(e); }
+    go.disabled = false; go.textContent = 'Se connecter';
+  });
+}
+
+/* ========= Changement du mot de passe ========= */
+function showChange(message) {
+  clearInterval(timer);
+  $app.innerHTML = `
+  <main class="auth"><div class="card"><div class="flag"></div><div class="body">
+    <h1>Choisissez votre mot de passe</h1>
+    <p class="lead">Pour votre sécurité, remplacez le mot de passe reçu par un mot de passe personnel.</p>
+    <form id="f">
+      ${pendingOld ? '' : '<label for="old">Mot de passe actuel</label><input id="old" type="password" autocomplete="current-password" required>'}
+      <label for="n1">Nouveau mot de passe</label>
+      <input id="n1" type="password" autocomplete="new-password" minlength="8" required>
+      <p class="hint">8 caractères minimum, avec au moins une lettre et un chiffre.</p>
+      <label for="n2">Confirmez le nouveau mot de passe</label>
+      <input id="n2" type="password" autocomplete="new-password" minlength="8" required>
+      <button class="btn block" id="go" type="submit">Enregistrer</button>
+      <p class="msg err" id="m" role="alert">${esc(message || '')}</p>
+    </form>
+  </div></div></main>`;
+  document.getElementById('f').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const go = document.getElementById('go'), m = document.getElementById('m');
+    const n1 = document.getElementById('n1').value, n2 = document.getElementById('n2').value;
+    const old = pendingOld || document.getElementById('old').value;
+    if (n1 !== n2) { m.textContent = 'Les deux mots de passe ne sont pas identiques.'; return; }
+    go.disabled = true; go.textContent = 'Enregistrement…'; m.textContent = '';
+    try {
+      const r = await rpc('client_changer_mot_de_passe', { p_jeton: getToken(), p_ancien: old, p_nouveau: n1 });
+      if (r.erreur) { m.textContent = r.erreur; }
+      else { pendingOld = ''; return loadDashboard(); }
+    } catch (e) { m.textContent = friendly(e); }
+    go.disabled = false; go.textContent = 'Enregistrer';
+  });
+}
+
+/* ========= Tableau de bord ========= */
+async function loadDashboard(silent) {
+  const token = getToken();
+  if (!token) return showLogin();
+  if (!silent) $app.innerHTML = '<div class="wrap"><p class="empty">Chargement de vos informations…</p></div>';
+  try {
+    const r = await rpc('client_espace', { p_jeton: token });
+    if (r.doit_changer) return showChange();
+    if (r.erreur) { setToken(null); return showLogin('Votre session a expiré. Reconnectez-vous.'); }
+    data = r; lastUpdate = new Date();
+    renderDashboard();
+    clearInterval(timer);
+    timer = setInterval(() => { if (!document.hidden) loadDashboard(true); }, REFRESH_MS);
+  } catch (e) {
+    if (silent && data) return;
+    $app.innerHTML = `<div class="wrap"><p class="empty">${esc(friendly(e))}</p><p><button class="btn" id="retry">Réessayer</button></p></div>`;
+    document.getElementById('retry').onclick = () => loadDashboard();
+  }
+}
+
+function stepsFor(p, events, container) {
+  const t = new Set(events.map(e => e.type));
+  const cs = container ? container.statut : '';
+  const flags = [
+    ['Enregistré', true],
+    ['Affecté', t.has('affecte') || !!p.conteneur],
+    ['Parti', t.has('depart') || ['en_route', 'arrive', 'decharge'].includes(cs)],
+    ['Arrivé', t.has('arrivee') || !!p.date_arrivee || ['arrive', 'decharge'].includes(cs)],
+    ['Déchargé', t.has('decharge') || cs === 'decharge'],
+    ['Retiré', !!p.date_retrait]
+  ];
+  let now = 0; flags.forEach((f, i) => { if (f[1]) now = i; });
+  return flags.map((f, i) => `<li class="${f[1] ? 'done' : ''} ${i === now ? 'now' : ''}">${esc(f[0])}</li>`).join('');
+}
+
+function tone(statut) {
+  const s = String(statut || '').toLowerCase();
+  if (s.includes('retir') || s.includes('livr')) return 'done';
+  if (s.includes('arriv') || s.includes('dispon')) return 'ok';
+  return 'go';
+}
+
+function parcelBody(p, d) {
+  const container = d.conteneurs.find(c => c.numero === p.conteneur);
+  const events = d.evenements.filter(e => e.ref === p.ref);
+  const bits = [];
+  if (p.cartons) bits.push(p.cartons + (p.cartons > 1 ? ' unités' : ' unité'));
+  if (p.emballage) bits.push(EMBALLAGE[p.emballage] || p.emballage);
+  if (p.poids_kg) bits.push(Number(p.poids_kg).toLocaleString('fr-FR') + ' kg');
+  if (p.cbm) bits.push(Number(p.cbm).toLocaleString('fr-FR') + ' CBM');
+  let cont = '';
+  if (container) {
+    const parts = [`Conteneur ${esc(container.numero)}`, MODE[container.mode] || container.mode];
+    if (container.date_depart) parts.push('départ le ' + dateFr(container.date_depart));
+    if (container.date_arrivee) parts.push('arrivé le ' + dateFr(container.date_arrivee));
+    else if (container.date_arrivee_prevue) parts.push('arrivée prévue le ' + dateFr(container.date_arrivee_prevue));
+    cont = `<p class="cont">${parts.filter(Boolean).map(x => x).join(' · ')}</p>`;
+  } else {
+    cont = '<p class="cont">Pas encore affecté à un conteneur.</p>';
+  }
+  const hist = events.length
+    ? `<details class="hist"><summary>Historique (${events.length})</summary><ul>${events.map(e =>
+        `<li>${esc(dateTimeFr(e.date))} · ${esc(EVENT_LABEL[e.type] || 'Mise à jour')}${e.type === 'note' && e.message ? ' : ' + esc(e.message) : ''}</li>`).join('')}</ul></details>`
+    : '';
+  return `<p class="meta">${esc(bits.join(' · '))}</p>
+    <p class="price">${money(p.montant)}</p>${cont}
+    <ol class="track" aria-label="Étapes du colis">${stepsFor(p, events, container)}</ol>${hist}`;
+}
+
+function renderDashboard() {
+  const d = data, view = getView();
+  const colis = d.colis || [], docs = d.documents || [];
+  const total = colis.reduce((s, p) => s + (Number(p.montant) || 0), 0);
+  const paid = docs.filter(x => x.type === 'recu' && !x.annule).reduce((s, x) => s + (Number(x.avance) || 0), 0);
+  const due = Math.max(0, total - paid);
+
+  const parcelsHtml = colis.length ? colis.map(p => {
+    const inner = `<article class="parcel"><div class="parcel-head"><h3>${esc(p.ref)}</h3><span class="pill ${tone(p.statut)}">${esc(p.statut || 'En cours')}</span></div>${parcelBody(p, d)}</article>`;
+    if (view === 'cards') return inner;
+    const sub = [p.conteneur ? 'Conteneur ' + p.conteneur : 'Sans conteneur', p.cartons ? p.cartons + ' u.' : ''].filter(Boolean).join(' · ');
+    return `<details class="row"><summary><span class="ref">${esc(p.ref)}</span><span class="sub">${esc(sub)}</span>
+      <span class="right"><span class="pill ${tone(p.statut)}">${esc(p.statut || 'En cours')}</span><strong>${money(p.montant)}</strong></span></summary>
+      <div class="parcel">${parcelBody(p, d)}</div></details>`;
+  }).join('') : '<p class="empty">Aucun colis enregistré pour le moment.</p>';
+
+  const docsHtml = docs.length ? docs.map(x => `
+    <div class="doc ${x.annule ? 'void' : ''}">
+      <span class="n">${x.type === 'recu' ? 'Reçu' : 'Devis'} ${esc(x.numero)}${x.annule ? ' (annulé)' : ''}</span>
+      <span class="a">${money(x.montant)}</span>
+      <span class="s">${esc(dateFr(x.date))}</span>
+      <span class="s" style="text-align:right">${x.type === 'recu' ? 'Versé ' + money(x.avance) + ' · Reste ' + money(x.reste) : ''}</span>
+    </div>`).join('') : '<p class="empty">Aucun document pour le moment.</p>';
+
+  $app.innerHTML = `
+  <header class="top"><div class="flag"></div><div class="wrap">
+    <div><h1>Kamga Cargo</h1><div class="who">${esc(d.nom)}</div></div>
+    <div class="actions"><button class="btn ghost" id="refresh" type="button">Actualiser</button><button class="btn ghost" id="out" type="button">Quitter</button></div>
+  </div></header>
+  <main class="wrap">
+    <dl class="summary">
+      <div><dt>Colis</dt><dd>${colis.length}</dd></div>
+      <div><dt>Montant total</dt><dd>${money(total)}</dd></div>
+      <div class="due ${due === 0 ? 'zero' : ''}"><dt>Reste à payer</dt><dd>${money(due)}</dd></div>
+    </dl>
+    <div class="bar"><h2>Mes colis</h2>
+      <div class="seg" role="group" aria-label="Affichage">
+        <button type="button" data-v="list" aria-pressed="${view === 'list'}">Liste</button>
+        <button type="button" data-v="cards" aria-pressed="${view === 'cards'}">Cartes</button>
+      </div></div>
+    <div class="parcels ${view === 'cards' ? 'cards' : ''}">${parcelsHtml}</div>
+    <div class="bar"><h2>Mes documents</h2></div>
+    <div class="docs">${docsHtml}</div>
+    <p class="foot">Mis à jour à ${esc(lastUpdate.toLocaleTimeString('fr-FR', {hour:'2-digit', minute:'2-digit'}))}. Cette page se met à jour toute seule.</p>
+  </main>`;
+
+  document.getElementById('refresh').onclick = () => loadDashboard(true);
+  document.getElementById('out').onclick = async () => {
+    try { await rpc('client_deconnexion', { p_jeton: getToken() }); } catch {}
+    setToken(null); data = null; showLogin();
+  };
+  document.querySelectorAll('.seg button').forEach(b => b.onclick = () => { setViewPref(b.dataset.v); renderDashboard(); });
+}
+
+/* ========= Démarrage ========= */
+if (getToken()) loadDashboard(); else showLogin();
+</script>
+</body>
+</html>

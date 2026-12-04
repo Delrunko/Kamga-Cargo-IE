@@ -227,6 +227,29 @@ export async function updateRemoteProfile(profileId, values) {
   if (!profile) throw new Error('La modification du compte n’a pas été enregistrée.');
   return profile;
 }
+export async function loadRemoteClientAccess() {
+  return restRequest('rpc/lister_acces_clients', { method: 'POST', body: {} });
+}
+export async function importRemoteClients(lines) {
+  return restRequest('rpc/importer_clients', {
+    method: 'POST', body: { p_lignes: lines }
+  });
+}
+export async function generateRemoteClientAccess(clientIds) {
+  return restRequest('rpc/generer_acces_clients', {
+    method: 'POST', body: { p_client_ids: clientIds }
+  });
+}
+export async function resetRemoteClientAccess(clientId) {
+  return restRequest('rpc/reinitialiser_acces_client', {
+    method: 'POST', body: { p_client_id: clientId }
+  });
+}
+export async function disableRemoteClientAccess(clientId) {
+  return restRequest('rpc/desactiver_acces_client', {
+    method: 'POST', body: { p_client_id: clientId }
+  });
+}
 export async function saveRemotePostePermissions(posteId, permissionKeys) {
   return restRequest('rpc/save_poste_permissions', {
     method: 'POST',
@@ -323,7 +346,7 @@ export async function loadRemoteData(localData) {
       id: event.local_id || event.id, remoteId: event.id,
       colisId: parcelById.get(event.colis_id)?.local_id || event.colis_id,
       conteneurId: containerById.get(event.conteneur_id) || event.conteneur_id || null,
-      type: event.type, message: event.message, createdBy: event.created_by,
+      type: event.type, message: event.message, visibleClient: !!event.visible_client, createdBy: event.created_by,
       createdAt: event.created_at, synced: true
     })),
     docs: docs.map(doc => {
@@ -345,7 +368,8 @@ export async function loadRemoteData(localData) {
       };
     }),
     activity: activity.map(item => ({
-      id: item.local_id || item.id, remoteId: item.id, date: item.date, utilisateur: item.utilisateur,
+      id: item.local_id || item.id, remoteId: item.id, date: item.date,
+      userId: item.user_id || null, utilisateur: item.utilisateur,
       action: item.action, element: item.element, synced: true
     })),
     closures: closures.map(item => ({
@@ -361,7 +385,7 @@ export async function loadRemoteData(localData) {
 export async function nextRemoteNumber(type) {
   if (!supabaseConfigured) return null;
   const result = await restRequest('rpc/next_numero', { method: 'POST', body: { t: type } });
-  if (typeof result !== 'string' || !result) throw new Error('Supabase n’a pas attribué de numéro valide.');
+  if (typeof result !== 'string' || !result) throw new Error('Aucun numéro valide n’a été attribué.');
   return result;
 }
 
@@ -400,7 +424,7 @@ export async function syncAll(data, { syncSettings = true } = {}) {
         body: { p_local_id: client.id, p_nom: client.nom, p_tel: client.tel }
       });
       if (typeof remoteId !== 'string' || !remoteId) {
-        throw new Error('Supabase n’a pas pu associer le client « ' + client.nom + ' » à son identifiant distant.');
+        throw new Error('L’association du client « ' + client.nom + ' » à son identifiant a échoué.');
       }
       clientByLocalId.set(client.id, remoteId);
     }
@@ -537,7 +561,7 @@ export async function syncAll(data, { syncSettings = true } = {}) {
       body: readyNotes.map(event => ({
         local_id: event.id, colis_id: parcelByLocalId.get(event.colisId),
         conteneur_id: event.conteneurId ? containerByLocalId.get(event.conteneurId) : null,
-        type: 'note', message: event.message, created_by: currentProfileId
+        type: 'note', message: event.message, visible_client: !!event.visibleClient, created_by: currentProfileId
       }))
     });
   });
