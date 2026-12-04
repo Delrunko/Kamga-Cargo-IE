@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { load, save, uid, syncAll, addActivity, loadSession, saveSession, clearSession, authenticate, registerRemoteUser, reviewRemoteRegistration, loadPendingRegistrations, isSupabaseConfigured, getSupabaseConfigurationError, loadRemoteData, loadRemoteProfile, nextRemoteNumber, logout, saveRemotePoste, saveRemotePostePermissions, deleteRemotePoste, updateRemoteProfile, loadRemoteClientAccess, importRemoteClients, generateRemoteClientAccess, resetRemoteClientAccess, disableRemoteClientAccess } from './db.js';
+import { load, save, uid, syncAll, addActivity, loadSession, saveSession, clearSession, authenticate, registerRemoteUser, reviewRemoteRegistration, loadPendingRegistrations, isSupabaseConfigured, getSupabaseConfigurationError, loadRemoteData, loadRemoteProfile, loadPublicTracking, nextRemoteNumber, logout, saveRemotePoste, saveRemotePostePermissions, deleteRemotePoste, updateRemoteProfile, loadRemoteClientAccess, importRemoteClients, generateRemoteClientAccess, resetRemoteClientAccess, disableRemoteClientAccess } from './db.js';
 import { getFriendlyErrorMessage } from './supabase.js';
 import { parseClientImport } from './clientImport.js';
 import { normalizePhone } from './phone.js';
@@ -199,7 +199,8 @@ export default function App() {
   const [lastId, setLastId] = useState(null), [editId, setEditId] = useState(null), [activityFilter, setActivityFilter] = useState('');
   const [closureDate, setClosureDate] = useState(today()), [counted, setCounted] = useState('');
   const [selectedClient, setSelectedClient] = useState(null), [filters, setFilters] = useState({ from: '', to: '', receipt: '', status: '', client: '', mode: '', cashier: '' });
-  const [trackingRef, setTrackingRef] = useState(() => decodeURIComponent((location.hash.match(/^#\/suivi\/(.+)$/) || [])[1] || ''));
+  const [trackingRef, setTrackingRef] = useState(trackingFromHash);
+  const [trackingResult, setTrackingResult] = useState(null);
   const [printer, setPrinter] = useState(null), [printerMessage, setPrinterMessage] = useState(''), [printerTest, setPrinterTest] = useState(true), [bytePreview, setBytePreview] = useState('');
   const [reportPeriod, setReportPeriod] = useState('jour'), [printClosureId, setPrintClosureId] = useState('');
   const [remoteState, setRemoteState] = useState(() => isSupabaseConfigured() && loadSession()?.remote ? 'loading' : 'local');
@@ -265,6 +266,23 @@ export default function App() {
     window.addEventListener('hashchange', updateRoute);
     return () => window.removeEventListener('hashchange', updateRoute);
   }, []);
+  useEffect(() => {
+    if (!trackingRef || !isSupabaseConfigured()) {
+      setTrackingResult(null);
+      return undefined;
+    }
+    let active = true;
+    setTrackingResult({ reference: trackingRef, loading: true, data: null, error: '' });
+    loadPublicTracking(trackingRef).then(data => {
+      if (active) setTrackingResult({ reference: trackingRef, loading: false, data, error: '' });
+    }).catch(error => {
+      const message = error?.code === 'PGRST202' || error?.status === 404
+        ? 'Le suivi en ligne n’est pas encore activé. Contactez Kamga Cargo.'
+        : reportError('Chargement du suivi public impossible.', error);
+      if (active) setTrackingResult({ reference: trackingRef, loading: false, data: null, error: message });
+    });
+    return () => { active = false; };
+  }, [trackingRef]);
   useEffect(() => {
     if (!user?.remote) { setRemoteState('local'); return; }
     let active = true;
@@ -358,10 +376,17 @@ export default function App() {
       link.download = 'kamga-cargo-sauvegarde-locale.json'; link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 1000);
     }}>Télécharger la sauvegarde brute</button>}</main>;
   if (trackingRef) {
-    const shipment = d.colis.find(c => c.ref === trackingRef);
+    const remoteTracking = isSupabaseConfigured();
+    const result = trackingResult?.reference === trackingRef ? trackingResult : null;
+    const shipment = remoteTracking ? result?.data : d.colis.find(c => c.ref === trackingRef);
     return <div className="tracking-page"><header>{d.settings.logo && <img className="company-logo" src={d.settings.logo} alt="Logo Kamga Cargo"/>}<h1>Suivi de colis — Kamga Cargo</h1></header>
-      {shipment ? <section className="card"><h2>Référence {shipment.ref}</h2><p className="tracking-status">{shipment.statut}</p>
-        {shipment.dateArrivee && <p>Arrivé le {dt(shipment.dateArrivee)}</p>}</section> : <p className="card">Aucun colis trouvé pour cette référence.</p>}
+      {remoteTracking && (!result || result.loading) ? <p className="card" role="status">Recherche du colis…</p>
+        : result?.error ? <p className="card" role="alert">{result.error}</p>
+          : shipment ? <section className="card"><h2>Référence {shipment.ref}</h2><p className="tracking-status">{shipment.statut}</p>
+            {(shipment.date_arrivee || shipment.dateArrivee) && <p>Arrivé le {dt(shipment.date_arrivee || shipment.dateArrivee)}</p>}</section>
+            : <p className="card">{remoteTracking
+              ? 'Aucun colis trouvé pour cette référence.'
+              : 'Colis introuvable sur cet appareil. Pour un suivi depuis un autre téléphone, activez la synchronisation Supabase et publiez l’application.'}</p>}
       <a href="#">Retour à l’application</a></div>;
   }
   const configurationError = getSupabaseConfigurationError();

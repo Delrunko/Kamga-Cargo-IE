@@ -1,5 +1,5 @@
 // Couche locale isolée, prête à devenir asynchrone lors du branchement Supabase.
-import { authRequest, restRequest, saveLocalSession, clearLocalSession, signIn, signUp, supabaseConfigured, supabaseConfigurationError, getFriendlyErrorMessage, getTechnicalErrorMessage } from './supabase.js';
+import { authRequest, restRequest, publicRpcRequest, saveLocalSession, clearLocalSession, signIn, signUp, supabaseConfigured, supabaseConfigurationError, getFriendlyErrorMessage, getTechnicalErrorMessage } from './supabase.js';
 import {
   LOCAL_ROLE_SCOPE, LOCAL_SYSTEM_POSTES, PERMISSION_CATALOG,
   localPermissionsForRole, localScopeForRole
@@ -124,6 +124,12 @@ export const addActivity = (data, user, action, item) => {
 };
 export const isSupabaseConfigured = () => supabaseConfigured;
 export const getSupabaseConfigurationError = () => supabaseConfigurationError;
+export async function loadPublicTracking(reference) {
+  if (typeof reference !== 'string' || !reference.trim()) {
+    throw new Error('La référence du colis est invalide.');
+  }
+  return publicRpcRequest('suivi_colis_public', { p_reference: reference.trim() });
+}
 const enrichRemoteProfiles = (profiles, postes, postePermissions, permissions) => {
   const posteById = new Map(postes.map(poste => [poste.id, poste]));
   const permissionsByPoste = new Map();

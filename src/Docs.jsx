@@ -46,7 +46,7 @@ export function Recu({d,t,logo,qrUrl}){
     {d.motifAnnulation&&<Row l="Motif d’annulation" v={d.motifAnnulation}/>}
     <p className="fait"><span>Fait à : {d.lieu}</span><span>Le : {dt(d.date)}</span></p>
     <div className="sign"><span>Signature Client</span><span>Signature Responsable</span></div>
-    {qr&&<div className="doc-qr"><img src={qr} alt={'QR code de suivi du colis '+d.ref}/><small>Suivi local : {d.ref}</small></div>}
+    {qr&&<div className="doc-qr"><img src={qr} alt={'QR code de suivi du colis '+d.ref}/><small>Suivi du colis : {d.ref}</small></div>}
   </div>;
 }
 
@@ -81,7 +81,7 @@ export function Devis({d,t,logo,qrUrl}){
     <p className="nb"><b>NB :</b> {C.nb}</p>
     <p className="devise"><i>Ensemble, nous irons plus loin !!!</i></p>
     <p className="chine">Numéro Chine : {C.chine}</p>
-    {qr&&<div className="doc-qr"><img src={qr} alt={'QR code de suivi du colis '+d.ref}/><small>Suivi local : {d.ref}</small></div>}
+    {qr&&<div className="doc-qr"><img src={qr} alt={'QR code de suivi du colis '+d.ref}/><small>Suivi du colis : {d.ref}</small></div>}
   </div>;
 }
 

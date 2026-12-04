@@ -14,11 +14,16 @@ Comptes de démo : admin/admin123 · caisse/caisse123 · agent/agent123
 - Encaissements par espèces, Orange Money, MTN MoMo ou virement ; clôture journalière par caissier, fiche imprimable et journal d’activité.
 - Magasinage paramétrable (3 jours gratuits par défaut), remises motivées, notification WhatsApp modifiable.
 - Export CSV compatible Excel (UTF-8/BOM, point-virgule), rapports jour/semaine/mois et graphiques.
-- Impression classique/PDF et module BLE ESC/POS (mode test des octets). Logo personnalisable et QR de suivi local sur les documents.
+- Impression classique/PDF et module BLE ESC/POS (mode test des octets). Logo personnalisable et QR de suivi du colis sur les reçus.
 - Stockage local versionné et migration des données `kc_db_v1` vers le schéma courant ; connexion Supabase optionnelle pour partager les données entre utilisateurs.
 - `qrcode-generator` est l’unique nouvelle dépendance, utilisée pour générer localement les QR de suivi sans service externe.
 - Rôles : admin (tous les droits), secrétaire (exploitation, journal, rapports et validation; réglages et attribution admin/secrétaire réservés à l’admin), caissier, agent local (toutes les filières), agent maritime, agent aérien et magasinier (statuts et dates d’arrivée/retrait uniquement).
 - PWA installable sur téléphone/PC, fonctionne hors ligne (compteur « en attente de synchro »).
+
+### QR de suivi des reçus
+Le QR ouvre la page de suivi du colis lié au reçu. En mode Supabase, cette page récupère le statut et la date d’arrivée sans connexion au compte; elle ne rend pas les coordonnées du client ni les montants publics. Exécuter `supabase/migrations/20261208_qr_suivi.sql` après les migrations principales pour activer le suivi public.
+
+En production, le QR utilise automatiquement le domaine du site. Si les reçus sont créés depuis un serveur local ou une autre adresse, définir `VITE_PUBLIC_APP_URL` avec l’URL publique complète de l’application dans l’environnement de build (voir `.env.example`).
 
 ## À faire ensuite (connexion à la base)
 1. Créer un projet Supabase. Dans **Project Settings → API**, copier l’URL du projet et sa clé `anon`/publishable dans un fichier `.env.local` (copie de `.env.example`), puis redémarrer Vite. Activer les inscriptions e-mail et régler **Authentication → URL Configuration → Site URL** sur l’adresse du site. Ne jamais utiliser la clé `service_role` côté navigateur.

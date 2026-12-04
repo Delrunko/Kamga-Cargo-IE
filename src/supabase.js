@@ -161,6 +161,17 @@ export async function restRequest(table, { method = 'GET', query = '', body, pre
   });
 }
 
+export async function publicRpcRequest(name, body) {
+  if (!supabaseConfigured) {
+    throw userError(GENERIC_ERROR, configurationDetails || 'Configuration du service distant absente.');
+  }
+  return request(url + '/rest/v1/rpc/' + encodeURIComponent(name), {
+    method: 'POST',
+    headers: { apikey: anonKey, Authorization: 'Bearer ' + anonKey, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+}
+
 export async function signIn(email, password) {
   if (!supabaseConfigured) return null;
   const result = await authRequest('/auth/v1/token?grant_type=password', { method: 'POST', body: { email, password } });
