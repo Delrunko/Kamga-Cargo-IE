@@ -3,6 +3,7 @@ import { load, save, uid, syncAll, addActivity, loadSession, saveSession, clearS
 import { getFriendlyErrorMessage } from './supabase.js';
 import { parseClientImport } from './clientImport.js';
 import { normalizePhone } from './phone.js';
+import { validateChoice, validateDate, validateNumber, validateRequiredText } from './formValidation.js';
 import { Recu, Devis, printDoc, fmt, dt } from './Docs.jsx';
 import { fx, reduce } from './fx.js';
 import { exportCsv } from './exports.js';
@@ -67,14 +68,20 @@ function Login({ users, onLogin, onSignUp, remote }) {
     .from('.login form > *', { y: 14, opacity: 0, stagger: .08, duration: .35, clearProps: 'all' }, '-=.2'); }); }, []);
   const go = async ev => {
     ev.preventDefault();
+    const cleanLogin = l.trim();
+    const validationError = (mode === 'signup' ? validateRequiredText(nom, 'Le nom') : '')
+      || (remote && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanLogin) ? 'Saisissez une adresse e-mail valide.' : validateRequiredText(cleanLogin, 'L’identifiant'))
+      || validateRequiredText(p, 'Le mot de passe')
+      || (mode === 'signup' && p.length < 8 ? 'Le mot de passe doit comporter au moins 8 caractères.' : '');
+    if (validationError) { setNotice(''); setErr(validationError); return; }
     try {
       if (mode === 'signup') {
-        await onSignUp(nom, l, p);
+        await onSignUp(nom.trim(), cleanLogin, p);
         setNotice('Demande envoyée. Votre compte sera accessible après validation par l’administrateur.');
         setMode('login'); setP(''); setErr('');
         return;
       }
-      const u = await onLogin(l, p);
+      const u = await onLogin(cleanLogin, p);
       if (!u) throw new Error('Identifiant ou mot de passe incorrect.');
     } catch (error) {
       console.error('Échec de connexion ou de demande de compte.', error);
@@ -84,9 +91,9 @@ function Login({ users, onLogin, onSignUp, remote }) {
     }
   };
   return <div className="auth-shell"><div className="login card"><div className="stripe"/><h2>Kamga Cargo</h2><p>{mode === 'signup' ? 'Créez une demande de compte pour accéder au facturier.' : 'Connectez-vous pour ouvrir le facturier.'}</p>
-    <form onSubmit={go}>{mode === 'signup' && <input aria-label="Nom complet" placeholder="Nom complet" value={nom} onChange={x => setNom(x.target.value)} required/>}
-      <input aria-label={remote ? 'Adresse e-mail' : 'Identifiant'} placeholder={remote ? 'Adresse e-mail' : 'Identifiant'} type={remote ? 'email' : 'text'} value={l} onChange={x => setL(x.target.value)} required/>
-      <input aria-label="Mot de passe" type="password" placeholder="Mot de passe" value={p} onChange={x => setP(x.target.value)} minLength={mode === 'signup' ? 8 : undefined} required/>
+    <form noValidate onSubmit={go}>{mode === 'signup' && <input aria-label="Nom complet" placeholder="Nom complet" value={nom} onChange={x => setNom(x.target.value)}/>}
+      <input aria-label={remote ? 'Adresse e-mail' : 'Identifiant'} placeholder={remote ? 'Adresse e-mail' : 'Identifiant'} type={remote ? 'email' : 'text'} value={l} onChange={x => setL(x.target.value)}/>
+      <input aria-label="Mot de passe" type="password" placeholder="Mot de passe" value={p} onChange={x => setP(x.target.value)}/>
       <button>{mode === 'signup' ? 'Envoyer ma demande' : 'Se connecter'}</button></form>
     <p className="err" role="alert">{err}</p>{notice && <p className="success-message" role="status">{notice}</p>}
     {remote ? <><button className="sec auth-switch" type="button" onClick={() => { setMode(mode === 'login' ? 'signup' : 'login'); setErr(''); setNotice(''); }}>
@@ -158,9 +165,9 @@ function ParcelJournal({ parcel, events, users, onAddNote, canAddNote }) {
   return <details className="parcel-journal">
     <summary>Journal du colis ({parcelEvents.length})</summary>
     <EventTimeline events={parcelEvents} users={users} screenKey={'colis-' + parcel.id}/>
-    {canAddNote && <form className="journal-note" onSubmit={submitNote}>
+    {canAddNote && <form noValidate className="journal-note" onSubmit={submitNote}>
       <label htmlFor={noteId}>Ajouter une note</label>
-      <textarea id={noteId} name="message" rows="2" maxLength="1000" required/>
+      <textarea id={noteId} name="message" rows="2" maxLength="1000"/>
       <label className="note-visible-client"><input type="checkbox" name="visibleClient"/> Visible par le client</label>
       <button type="submit">Ajouter la note</button>
     </form>}
@@ -658,6 +665,10 @@ export default function App() {
     const values = Object.fromEntries(new FormData(form));
     const name = String(values.nom || '').trim();
     if (!name) { setPosteError('Le nom du poste est obligatoire.'); return; }
+    if (!['tout', 'maritime', 'aerien', 'magasinier'].includes(values.portee)) {
+      setPosteError('Choisissez une portée valide.');
+      return;
+    }
     const existing = d.postes.find(item => item.id === selectedPosteId);
     if (d.postes.some(item => item.id !== existing?.id && item.nom.trim().toLowerCase() === name.toLowerCase())) {
       setPosteError('Un poste porte déjà ce nom.'); return;
@@ -754,13 +765,29 @@ export default function App() {
     const values = Object.fromEntries(new FormData(event.currentTarget));
     const numero = String(values.numero || '').trim().toUpperCase();
     const mode = parcelMode || values.mode;
-    if (!numero) { setContainerFormError('Le numéro du conteneur est obligatoire.'); return; }
+    const numberError = validateRequiredText(numero, 'Le numéro du conteneur')
+      || (numero.length > 80 ? 'Le numéro du conteneur ne peut pas dépasser 80 caractères.' : '');
+    if (numberError) { setContainerFormError(numberError); return; }
     if (d.conteneurs.some(container => String(container.numero || '').trim().toUpperCase() === numero)) {
       setContainerFormError('Ce numéro de conteneur existe déjà.');
       return;
     }
     if (!['maritime', 'aerien'].includes(mode)) {
       setContainerFormError('Choisissez un mode de transport.');
+      return;
+    }
+    const departureError = validateDate(values.dateDepart, 'La date de départ', { required: false });
+    const arrivalError = validateDate(values.dateArriveePrevue, 'La date d’arrivée prévue', { required: false });
+    if (departureError || arrivalError) {
+      setContainerFormError(departureError || arrivalError);
+      return;
+    }
+    if (values.dateDepart && values.dateArriveePrevue && values.dateArriveePrevue < values.dateDepart) {
+      setContainerFormError('La date d’arrivée prévue doit être égale ou postérieure à la date de départ.');
+      return;
+    }
+    if (String(values.notes || '').length > 1000) {
+      setContainerFormError('Les notes ne peuvent pas dépasser 1 000 caractères.');
       return;
     }
     const id = uid();
@@ -823,12 +850,14 @@ export default function App() {
       setToast('Choisissez la nature de l’emballage.');
       return;
     }
-    if (!Number.isInteger(cartons) || cartons < 1) {
-      setToast('Le nombre d’unités doit être un entier supérieur ou égal à 1.');
+    const cartonsError = validateNumber(values.cartons, 'Le nombre d’unités', { min: 1, max: 2147483647, integer: true });
+    if (cartonsError) {
+      setToast(cartonsError);
       return;
     }
-    if (values.poidsKg === '' || !Number.isFinite(poidsKg) || poidsKg < 0) {
-      setToast('Le poids doit être supérieur ou égal à 0 kg.');
+    const weightError = validateNumber(values.poidsKg, 'Le poids', { min: 0, max: 99999999.99, decimalPlaces: 2 });
+    if (weightError) {
+      setToast(weightError);
       return;
     }
     upd(data => {
@@ -845,7 +874,7 @@ export default function App() {
 
   const addParcelNote = (parcel, message, visibleClient = false) => {
     const note = String(message || '').trim();
-    if (!note) { setToast('Saisissez une note.'); return false; }
+    if (!note || note.length > 1000) { setToast(!note ? 'Saisissez une note.' : 'La note ne peut pas dépasser 1 000 caractères.'); return false; }
     const createdAt = new Date().toISOString();
     upd(data => {
       data.colisEvents.unshift({
@@ -859,17 +888,42 @@ export default function App() {
   };
 
   const addColis = f => {
+    const ref = String(f.ref || '').trim();
+    const nom = String(f.nom || '').trim();
     const tel = normalizePhone(f.tel);
-    if (!tel) {
-      setToast('Saisissez un numéro de téléphone valide.');
+    const transport = parcelMode || f.transport;
+    const cbmError = validateNumber(f.cbm, 'Le CBM', { min: 0, max: 999999.99, decimalPlaces: 2 });
+    const cartonsError = validateNumber(f.cartons, 'Le nombre de cartons', { required: false, min: 1, max: 2147483647, integer: true });
+    const puError = validateNumber(f.pu === '' ? d.settings.prixCbm : f.pu, 'Le prix du CBM', { min: 0, max: 2147483647, integer: true });
+    const forfaitError = validateNumber(f.forfait, 'Le forfait', { required: false, min: 0, max: 2147483647, integer: true });
+    const arrivalError = validateDate(f.arrivee, 'La date d’arrivée prévue', { required: false });
+    const validationError = validateRequiredText(ref, 'La référence')
+      || (d.colis.some(parcel => parcel.id !== editId && parcel.ref === ref) ? 'Cette référence de colis existe déjà.' : '')
+      || validateRequiredText(nom, 'Le nom du client')
+      || (!tel ? 'Saisissez un numéro de téléphone valide.' : '')
+      || validateChoice(transport, ['maritime', 'aerien'], 'une voie de transport')
+      || cbmError || cartonsError || puError || forfaitError || arrivalError;
+    if (validationError) {
+      setToast(validationError);
       return;
     }
-    f = { ...f, tel };
+    const cbm = Number(f.cbm);
+    const pu = f.pu === '' ? Number(d.settings.prixCbm) : Number(f.pu);
+    const forfait = f.forfait === '' ? 0 : Number(f.forfait);
+    const montant = forfait || Math.round(cbm * pu);
+    if (!Number.isSafeInteger(montant) || montant < 0 || montant > 2147483647) {
+      setToast('Le montant calculé dépasse la limite autorisée.');
+      return;
+    }
+    f = {
+      ...f, ref, nom, tel, transport, cartons: f.cartons === '' ? 1 : Number(f.cartons),
+      cbm, pu, forfait
+    };
     const id = editId || uid();
     upd(n => {
       let c = n.clients.find(x => x.tel === f.tel);
       if (!c) { c = { id: uid(), nom: f.nom, tel: f.tel }; n.clients.push(c); }
-      const cbm = +f.cbm || 0, pu = +f.pu || n.settings.prixCbm, forfait = +f.forfait || 0;
+      const cbm = f.cbm, pu = f.pu, forfait = f.forfait;
       const values = { id, ref: f.ref, transport: parcelMode || f.transport || '', clientId: c.id, nom: c.nom, tel: c.tel, cartons: +f.cartons || 1, cbm, pu, forfait,
         montant: forfait || Math.round(cbm * pu), arrivee: f.arrivee, creeLe: editId ? n.colis.find(x => x.id === id)?.creeLe : today(),
         statut: editId ? (n.colis.find(x => x.id === id)?.statut || STAT[0]) : STAT[0], synced: false };
@@ -959,13 +1013,15 @@ export default function App() {
 
   const createClosure = ev => {
     ev.preventDefault();
-    if (closureDate > today()) { alert('La caisse ne peut pas être clôturée pour une date future.'); return; }
+    const dateError = validateDate(closureDate, 'La date de clôture', { maxDate: today() });
+    if (dateError) { alert(dateError); return; }
     if (!window.confirm('Clôturer définitivement la caisse de ' + user.nom + ' pour le ' + dt(closureDate) + ' ?')) return;
     if (d.closures.some(x => x.date === closureDate && x.caissierId === user.id)) { alert('Cette journée est déjà clôturée.'); return; }
     const dayReceipts = d.docs.filter(x => x.type === 'recu' && !x.annule && x.date === closureDate && (x.parId ? x.parId === user.id : x.par === user.nom));
     const expected = dayReceipts.reduce((s, x) => s + x.avance, 0);
     const countedAmount = Number(counted);
-    if (!Number.isFinite(countedAmount) || countedAmount < 0) { alert('Saisissez un montant compté valide.'); return; }
+    const amountError = validateNumber(counted, 'Le montant compté', { min: 0, max: 2147483647, integer: true });
+    if (amountError) { alert(amountError); return; }
     const byMode = Object.fromEntries(PAYMENTS.map(mode => [mode, dayReceipts.filter(x => x.modePaiement === mode).reduce((s, x) => s + x.avance, 0)]));
     const closure = { id: uid(), date: closureDate, caissierId: user.id, caissier: user.nom, recus: dayReceipts.length, expected, counted: countedAmount, variance: countedAmount - expected, byMode };
     upd(n => { n.closures.unshift(closure); addActivity(n, user, 'Clôture', 'Caisse du ' + dt(closureDate) + ' — écart ' + fmt(closure.variance) + ' FCFA'); });
@@ -1152,13 +1208,13 @@ export default function App() {
     <span className="collection-entry__icon" aria-hidden="true">▤</span>
     <div className="collection-entry__body">
       <div className="container-parcel-heading"><div><b>{parcel.ref}</b><span>{parcel.nom}</span></div><small>{parcel.tel}</small></div>
-      {canEditParcel(parcel) ? <form className="container-parcel-form" onSubmit={event => saveContainerParcel(parcel, event)}>
-        <label>Nature de l’emballage<select name="emballage" defaultValue={parcel.emballage || ''} required>
+      {canEditParcel(parcel) ? <form noValidate className="container-parcel-form" onSubmit={event => saveContainerParcel(parcel, event)}>
+        <label>Nature de l’emballage<select name="emballage" defaultValue={parcel.emballage || ''}>
           <option value="" disabled>Choisir</option>
           <option value="caisse">Caisse</option><option value="colis">Colis</option><option value="carton">Carton</option>
         </select></label>
-        <label>Nombre d’unités<input name="cartons" type="number" min="1" step="1" defaultValue={parcel.cartons || 1} required/></label>
-        <label>Poids (kg)<input name="poidsKg" type="number" min="0" step="0.01" defaultValue={parcel.poidsKg ?? ''} required/></label>
+        <label>Nombre d’unités<input name="cartons" type="number" min="1" step="1" defaultValue={parcel.cartons || 1}/></label>
+        <label>Poids (kg)<input name="poidsKg" type="number" min="0" step="0.01" defaultValue={parcel.poidsKg ?? ''}/></label>
         <button type="submit">Enregistrer</button>
       </form> : <p className="parcel-container-readonly">
         {parcel.emballage ? 'Emballage : ' + parcel.emballage : 'Emballage non renseigné'} · {parcel.cartons} unité(s) · {parcel.poidsKg == null ? 'Poids non renseigné' : MEASURE.format(parcel.poidsKg) + ' kg'}
@@ -1224,7 +1280,7 @@ export default function App() {
           <label>Nom<input value={draft.nom ?? profile.nom} disabled={!isAdmin}
             onChange={event => setUserEdits(prev => ({ ...prev, [profile.id]: { ...prev[profile.id], nom: event.target.value } }))}/></label>
           <label>Adresse e-mail<input value={profile.login} readOnly/></label>
-          <label>Poste<select value={draft.posteId ?? profile.posteId ?? ''} required disabled={!isAdmin || ['pending', 'rejected'].includes(profile.status)}
+          <label>Poste<select value={draft.posteId ?? profile.posteId ?? ''} disabled={!isAdmin || ['pending', 'rejected'].includes(profile.status)}
             onChange={event => setUserEdits(prev => ({ ...prev, [profile.id]: { ...prev[profile.id], posteId: event.target.value } }))}>
             <option value="" disabled>Choisir un poste</option>{d.postes.map(poste => <option key={poste.id} value={poste.id}>{poste.nom}</option>)}
           </select></label>
@@ -1335,18 +1391,18 @@ export default function App() {
             <label>Au<input aria-label="Date de fin des colis" type="date" value={filters.to} onChange={e => setFilters({ ...filters, to: e.target.value })}/></label>
             <label>Statut<select value={filters.status} onChange={e => setFilters({ ...filters, status: e.target.value })}><option value="">Tous</option>{STAT.map(s => <option key={s}>{s}</option>)}</select></label>
             <label>Client<input placeholder="Nom du client" value={filters.client} onChange={e => setFilters({ ...filters, client: e.target.value })}/></label></div>
-          {open && can('colis.creer') && !isStorekeeper && <Panel><form className="card grid" key={editId || 'new'} onSubmit={ev => { ev.preventDefault(); addColis(Object.fromEntries(new FormData(ev.target))); }}>
-            <input name="ref" placeholder="Référence (ex. K16)" required defaultValue={d.colis.find(x => x.id === editId)?.ref || ''}/>
+          {open && can('colis.creer') && !isStorekeeper && <Panel><form noValidate className="card grid" key={editId || 'new'} onSubmit={ev => { ev.preventDefault(); addColis(Object.fromEntries(new FormData(ev.target))); }}>
+            <input name="ref" placeholder="Référence (ex. K16)" defaultValue={d.colis.find(x => x.id === editId)?.ref || ''}/>
             {parcelMode ? <label>Voie<input value={TRANSPORTS[parcelMode]} readOnly/><input type="hidden" name="transport" value={parcelMode}/></label> :
-              <label>Voie de transport<select name="transport" required defaultValue={d.colis.find(x => x.id === editId)?.transport || ''}>
+              <label>Voie de transport<select name="transport" defaultValue={d.colis.find(x => x.id === editId)?.transport || ''}>
                 <option value="" disabled>Choisir la voie</option><option value="maritime">Maritime</option><option value="aerien">Aérien</option>
               </select></label>}
-            <input name="nom" placeholder="Nom du client" required defaultValue={d.colis.find(x => x.id === editId)?.nom || selectedClient?.nom || ''}/>
-            <input name="tel" type="tel" placeholder="Téléphone" required
+            <input name="nom" placeholder="Nom du client" defaultValue={d.colis.find(x => x.id === editId)?.nom || selectedClient?.nom || ''}/>
+            <input name="tel" type="tel" placeholder="Téléphone"
               onBlur={event => { const phone = normalizePhone(event.currentTarget.value); if (phone) event.currentTarget.value = phone; }}
               defaultValue={d.colis.find(x => x.id === editId)?.tel || selectedClient?.tel || ''}/>
             <input name="cartons" type="number" min="1" placeholder="Cartons" defaultValue={d.colis.find(x => x.id === editId)?.cartons || ''}/>
-            <input name="cbm" type="number" step="0.01" min="0" placeholder="CBM" required defaultValue={d.colis.find(x => x.id === editId)?.cbm || ''}/>
+            <input name="cbm" type="number" step="0.01" min="0" placeholder="CBM" defaultValue={d.colis.find(x => x.id === editId)?.cbm ?? ''}/>
             <input name="pu" type="number" placeholder={'Prix du CBM (' + fmt(d.settings.prixCbm) + ')'} defaultValue={d.colis.find(x => x.id === editId)?.pu || ''}/>
             <input name="forfait" type="number" placeholder="Forfait (optionnel)" defaultValue={d.colis.find(x => x.id === editId)?.forfait || ''}/>
             <input name="arrivee" type="date" aria-label="Arrivée probable" defaultValue={d.colis.find(x => x.id === editId)?.arrivee || ''}/>
@@ -1391,11 +1447,11 @@ export default function App() {
                 {showContainerForm ? 'Fermer' : '+ Nouveau conteneur'}
               </button>}
             </div>
-            {showContainerForm && canManageContainers && <Panel><form className="card grid container-form" onSubmit={createContainer}>
-              <label>Numéro du conteneur<input name="numero" maxLength="80" autoComplete="off" required/></label>
+            {showContainerForm && canManageContainers && <Panel><form noValidate className="card grid container-form" onSubmit={createContainer}>
+              <label>Numéro du conteneur<input name="numero" maxLength="80" autoComplete="off"/></label>
               {parcelMode
                 ? <label>Mode de transport<input value={TRANSPORTS[parcelMode]} readOnly/><input type="hidden" name="mode" value={parcelMode}/></label>
-                : <label>Mode de transport<select name="mode" defaultValue="" required>
+                : <label>Mode de transport<select name="mode" defaultValue="">
                   <option value="" disabled>Choisir un mode</option>
                   <option value="maritime">Maritime</option><option value="aerien">Aérien</option>
                 </select></label>}
@@ -1499,8 +1555,9 @@ export default function App() {
         </>}
 
         {tab === 'caisse' && can('cloture.lire') && <>
-          {can('cloture.faire') && <form className="card grid rise" onSubmit={createClosure}><label>Date à clôturer<input type="date" value={closureDate} onChange={e => setClosureDate(e.target.value)} required/></label>
-            <label>Montant compté (FCFA)<input type="number" min="0" value={counted} onChange={e => setCounted(e.target.value)} required/></label><button>Clôturer ma caisse</button></form>}
+          {can('cloture.faire') && <form noValidate className="card grid rise" onSubmit={createClosure}>
+            <label>Date à clôturer<input type="date" value={closureDate} onChange={e => setClosureDate(e.target.value)}/></label>
+            <label>Montant compté (FCFA)<input type="number" min="0" value={counted} onChange={e => setCounted(e.target.value)}/></label><button>Clôturer ma caisse</button></form>}
           <UserItemCollection screenKey="clotures" defaultMode="list" items={visibleClosures} getKey={closure => closure.id}
             label="Clôtures de caisse" renderListRow={closure => <div className={'collection-entry' + (printClosureId === closure.id ? ' print-closure' : '')}>
               <span className="collection-entry__icon" aria-hidden="true">€</span>
@@ -1781,12 +1838,12 @@ export default function App() {
           </>}
         </>}
         {tab === 'postes' && can('postes.gerer') && <>
-          <form className="card grid rise" onSubmit={savePoste}>
+          <form noValidate className="card grid rise" onSubmit={savePoste}>
             <label>Poste à modifier<select value={selectedPosteId} onChange={event => setSelectedPosteId(event.target.value)}>
               <option value="">Créer un nouveau poste</option>
               {d.postes.map(poste => <option key={poste.id} value={poste.id}>{poste.nom}</option>)}
             </select></label>
-            <label>Nom<input name="nom" key={'poste-name-' + selectedPosteId} defaultValue={d.postes.find(poste => poste.id === selectedPosteId)?.nom || ''} required/></label>
+            <label>Nom<input name="nom" key={'poste-name-' + selectedPosteId} defaultValue={d.postes.find(poste => poste.id === selectedPosteId)?.nom || ''}/></label>
             <label>Description<input name="description" key={'poste-desc-' + selectedPosteId} defaultValue={d.postes.find(poste => poste.id === selectedPosteId)?.description || ''}/></label>
             <label>Portée{d.postes.find(poste => poste.id === selectedPosteId)?.systeme
               ? <><input value={d.postes.find(poste => poste.id === selectedPosteId)?.portee || 'tout'} readOnly/>

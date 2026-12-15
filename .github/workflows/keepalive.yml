@@ -1,13 +1,21 @@
 name: keepalive-supabase
 on:
   schedule:
-    - cron: "0 8 */2 * *"   # tous les 2 jours à 8h (UTC)
+    - cron: '0 8 */3 * *'
   workflow_dispatch:
 jobs:
   ping:
     runs-on: ubuntu-latest
     steps:
-      - run: |
-          curl -s -o /dev/null -w "HTTP %{http_code}\n" \
-            "${{ secrets.SUPABASE_URL }}/rest/v1/colis?select=id&limit=1" \
-            -H "apikey: ${{ secrets.SUPABASE_ANON_KEY }}"
+      - name: Ping
+        env:
+          URL: ${{ secrets.SUPABASE_URL }}
+          KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          test -n "$URL" || { echo "Secret SUPABASE_URL absent ou vide"; exit 1; }
+          test -n "$KEY" || { echo "Secret SUPABASE_ANON_KEY absent ou vide"; exit 1; }
+          code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$URL/rest/v1/rpc/client_connexion" \
+            -H "apikey: $KEY" -H "Content-Type: application/json" \
+            -d '{"p_identifiant":"000000000","p_mot_de_passe":"x"}')
+          echo "HTTP $code"
+          [ "$code" -eq 200 ]

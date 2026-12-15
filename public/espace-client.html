@@ -190,11 +190,11 @@ function showLogin(message) {
   <main class="auth"><div class="card"><div class="flag"></div><div class="body">
     <h1>Kamga Cargo</h1>
     <p class="lead">Suivez vos colis et vos paiements.</p>
-    <form id="f" autocomplete="on">
+    <form id="f" autocomplete="on" novalidate>
       <label for="tel">Numéro de téléphone</label>
-      <input id="tel" name="username" type="tel" inputmode="tel" autocomplete="username" required>
+      <input id="tel" name="username" type="tel" inputmode="tel" autocomplete="username">
       <label for="pw">Mot de passe</label>
-      <input id="pw" name="password" type="password" autocomplete="current-password" required>
+      <input id="pw" name="password" type="password" autocomplete="current-password">
       <button class="btn block" id="go" type="submit">Se connecter</button>
       <p class="msg err" id="m" role="alert">${esc(message || '')}</p>
     </form>
@@ -203,7 +203,11 @@ function showLogin(message) {
   document.getElementById('f').addEventListener('submit', async ev => {
     ev.preventDefault();
     const go = document.getElementById('go'), m = document.getElementById('m');
-    const tel = document.getElementById('tel').value, pw = document.getElementById('pw').value;
+    const tel = document.getElementById('tel').value.trim(), pw = document.getElementById('pw').value;
+    if (!tel || !/^(?:\+?[0-9][0-9\s.-]{5,19}|00[0-9][0-9\s.-]{4,18})$/.test(tel) || !pw) {
+      m.textContent = 'Saisissez un numéro de téléphone et un mot de passe valides.';
+      return;
+    }
     go.disabled = true; go.textContent = 'Connexion…'; m.textContent = '';
     try {
       const r = await rpc('client_connexion', { p_identifiant: tel, p_mot_de_passe: pw });
@@ -221,13 +225,13 @@ function showChange(message) {
   <main class="auth"><div class="card"><div class="flag"></div><div class="body">
     <h1>Choisissez votre mot de passe</h1>
     <p class="lead">Pour votre sécurité, remplacez le mot de passe reçu par un mot de passe personnel.</p>
-    <form id="f">
-      ${pendingOld ? '' : '<label for="old">Mot de passe actuel</label><input id="old" type="password" autocomplete="current-password" required>'}
+    <form id="f" novalidate>
+      ${pendingOld ? '' : '<label for="old">Mot de passe actuel</label><input id="old" type="password" autocomplete="current-password">'}
       <label for="n1">Nouveau mot de passe</label>
-      <input id="n1" type="password" autocomplete="new-password" minlength="8" required>
+      <input id="n1" type="password" autocomplete="new-password">
       <p class="hint">8 caractères minimum, avec au moins une lettre et un chiffre.</p>
       <label for="n2">Confirmez le nouveau mot de passe</label>
-      <input id="n2" type="password" autocomplete="new-password" minlength="8" required>
+      <input id="n2" type="password" autocomplete="new-password">
       <button class="btn block" id="go" type="submit">Enregistrer</button>
       <p class="msg err" id="m" role="alert">${esc(message || '')}</p>
     </form>
@@ -236,8 +240,13 @@ function showChange(message) {
     ev.preventDefault();
     const go = document.getElementById('go'), m = document.getElementById('m');
     const n1 = document.getElementById('n1').value, n2 = document.getElementById('n2').value;
-    const old = pendingOld || document.getElementById('old').value;
+    const old = pendingOld || document.getElementById('old')?.value || '';
+    if (!old || !n1 || !n2) { m.textContent = 'Remplissez tous les champs.'; return; }
     if (n1 !== n2) { m.textContent = 'Les deux mots de passe ne sont pas identiques.'; return; }
+    if (n1.length < 8 || !/[A-Za-zÀ-ÿ]/.test(n1) || !/[0-9]/.test(n1)) {
+      m.textContent = 'Le mot de passe doit comporter au moins 8 caractères, une lettre et un chiffre.';
+      return;
+    }
     go.disabled = true; go.textContent = 'Enregistrement…'; m.textContent = '';
     try {
       const r = await rpc('client_changer_mot_de_passe', { p_jeton: getToken(), p_ancien: old, p_nouveau: n1 });

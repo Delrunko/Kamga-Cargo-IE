@@ -25,6 +25,9 @@ Le QR ouvre la page de suivi du colis lié au reçu. En mode Supabase, cette pag
 
 En production, le QR utilise automatiquement le domaine du site. Si les reçus sont créés depuis un serveur local ou une autre adresse, définir `VITE_PUBLIC_APP_URL` avec l’URL publique complète de l’application dans l’environnement de build (voir `.env.example`).
 
+### Validation des formulaires
+Les attributs HTML `required` ont été retirés : l’interface valide chaque saisie avant envoi, mais cette validation navigateur n’est pas une frontière de sécurité. Exécuter `supabase/migrations/20261210_form_input_validation.sql` après les migrations existantes pour faire aussi vérifier côté base les coordonnées, colis, documents, postes, conteneurs, notes et clôtures; les contraintes SQL et contrôles RPC existants restent également actifs.
+
 ## À faire ensuite (connexion à la base)
 1. Créer un projet Supabase. Dans **Project Settings → API**, copier l’URL du projet et sa clé `anon`/publishable dans un fichier `.env.local` (copie de `.env.example`), puis redémarrer Vite. Activer les inscriptions e-mail et régler **Authentication → URL Configuration → Site URL** sur l’adresse du site. Ne jamais utiliser la clé `service_role` côté navigateur.
 2. Dans **SQL Editor**, exécuter dans l’ordre `supabase/schema.sql`, `supabase/migrations/20261201_remote_operations.sql`, `supabase/migrations/20261201_signup_approval.sql`, `supabase/migrations/20261201_operational_roles.sql`, puis `supabase/migrations/20261202_integrity_guards.sql`. Ces migrations ajoutent l’inscription avec validation, les rôles opérationnels, les séparations de filière et les protections serveur des reçus/clôtures.
