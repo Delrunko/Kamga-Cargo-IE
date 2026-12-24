@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { load, save, uid, syncAll, addActivity, loadSession, saveSession, clearSession, authenticate, registerRemoteUser, reviewRemoteRegistration, loadPendingRegistrations, isSupabaseConfigured, getSupabaseConfigurationError, loadRemoteData, loadRemoteProfile, loadPublicTracking, nextRemoteNumber, logout, saveRemotePoste, saveRemotePostePermissions, deleteRemotePoste, updateRemoteProfile, loadRemoteClientAccess, importRemoteClients, generateRemoteClientAccess, resetRemoteClientAccess, disableRemoteClientAccess } from './db.js';
 import { getFriendlyErrorMessage } from './supabase.js';
+import { useAutoSync } from './useAutoSync.js';
 import { parseClientImport } from './clientImport.js';
 import { normalizePhone } from './phone.js';
 import { validateChoice, validateDate, validateNumber, validateRequiredText } from './formValidation.js';
@@ -60,8 +61,8 @@ function Footer() {
   return <footer className="app-footer">Réalisé par <a href="https://groupe-bigdatacenter.com/" target="_blank" rel="noopener noreferrer">BigDataCenter &amp; IA</a></footer>;
 }
 
-function Login({ users, onLogin, onSignUp, remote }) {
-  const [l, setL] = useState(''), [p, setP] = useState(''), [err, setErr] = useState('');
+function Login({ users, onLogin, onSignUp, remote, sessionMessage }) {
+  const [l, setL] = useState(''), [p, setP] = useState(''), [err, setErr] = useState(sessionMessage || '');
   const [nom, setNom] = useState(''), [mode, setMode] = useState('login'), [notice, setNotice] = useState('');
   useEffect(() => { fx(g => { g.timeline().from('.login', { y: 50, opacity: 0, duration: .6, ease: 'power3.out' })
     .from('.login .stripe', { scaleX: 0, transformOrigin: 'left', duration: .5, ease: 'power2.out' }, '-=.2')
@@ -212,6 +213,9 @@ export default function App() {
   const [reportPeriod, setReportPeriod] = useState('jour'), [printClosureId, setPrintClosureId] = useState('');
   const [remoteState, setRemoteState] = useState(() => isSupabaseConfigured() && loadSession()?.remote ? 'loading' : 'local');
   const mainRef = useRef();
+  const { syncState, online, sessionMessage, setSessionMessage } = useAutoSync({
+    d, setD, user, setUser, remoteState, setRemoteState
+  });
   const reportError = (context, error) => {
     console.error(context, error);
     return getFriendlyErrorMessage(error);
@@ -401,9 +405,10 @@ export default function App() {
     <h1>Connexion indisponible</h1><p>{configurationError}</p>
     <p>Vos données restent conservées sur cet appareil.</p>
   </main>;
-  if (!user || (isSupabaseConfigured() && !user.remote)) return <Login users={d.users} remote={isSupabaseConfigured()} onLogin={async (login, password) => {
+  if (!user || (isSupabaseConfigured() && !user.remote)) return <Login users={d.users} remote={isSupabaseConfigured()} sessionMessage={sessionMessage} onLogin={async (login, password) => {
     const signedIn = await authenticate(login, password, d.localUsers || d.users);
     if (!signedIn) return null;
+    setSessionMessage('');
     if (signedIn.remote) {
       const localCount = d.colis.length + d.docs.length + d.clients.length + d.activity.length + d.closures.length;
       if (localCount && !window.confirm('Importer les données de cet appareil avant de charger les données partagées ? ' + d.colis.length + ' colis, ' + d.docs.length + ' documents, ' + d.clients.length + ' clients, ' + d.activity.length + ' entrées du journal et ' + d.closures.length + ' clôtures. Les numéros et données existants seront conservés; un conflit sera signalé sans effacement.')) {
@@ -728,26 +733,6 @@ export default function App() {
       setToast('Poste supprimé');
     } catch (error) { alert('Impossible de supprimer ce poste. ' + reportError('Suppression du poste impossible.', error)); }
   };
-  const synchronize = async () => {
-    setRemoteState('loading');
-    const result = await syncAll(d);
-    if (!result.ok) {
-      setRemoteState(user.remote ? 'error' : 'local');
-      alert(result.msg + '\n' + pending + ' élément(s) en attente.');
-      return;
-    }
-    if (user.remote) {
-      try {
-        const remoteData = await loadRemoteData(d);
-        setD(remoteData);
-        setPendingRegistrations(remoteData.users.filter(profile => profile.status === 'pending'));
-        setRemoteState('connected');
-      } catch (error) {
-        setRemoteState('error');
-        alert('Les données ont été envoyées, mais leur rechargement a échoué. ' + reportError('Rechargement des données impossible.', error));
-      }
-    } else { setRemoteState('local'); alert(result.msg + '\n' + pending + ' élément(s) en attente.'); }
-  };
   const recus = d.docs.filter(x => x.type === 'recu' && !x.annule);
   const paye = c => recus.filter(x => x.colisId === c.id).reduce((s, x) => s + x.avance, 0);
   const frais = c => storageInfo(c, d.settings).fee;
@@ -758,6 +743,12 @@ export default function App() {
     + d.conteneurs.filter(container => !container.remoteId || !container.synced).length
     + d.colisEvents.filter(event => event.type === 'note' && !event.remoteId).length
     + (d.settingsDirty ? 1 : 0);
+  const syncClass = !user.remote ? 'local' : syncState === 'error' ? 'error' : syncState === 'syncing' ? 'loading' : 'connected';
+  const syncLabel = !user.remote ? 'Mode local'
+    : !online ? 'Hors ligne · ' + pending + ' en attente'
+    : syncState === 'syncing' ? 'Synchronisation…'
+    : syncState === 'error' ? 'Synchronisation en échec · ' + pending + ' en attente'
+    : pending > 0 ? pending + ' en attente d’envoi' : 'À jour';
   const closeView = () => window.gsap && !reduce() ? window.gsap.to('.modal', { opacity: 0, duration: .2, onComplete: () => setView(null) }) : setView(null);
 
   const createContainer = event => {
@@ -1321,9 +1312,8 @@ export default function App() {
       <div className="sidebar-user"><span className="avatar">{user.nom.slice(0, 1).toUpperCase()}</span><span>{user.nom}<small>{user.posteName || 'Équipe'}</small></span></div>
     </aside>
     <div className="content"><div className="top"><div className="top-heading"><span className="top-kicker">KAMGA CARGO <i>/</i> OPÉRATIONS</span><h1>{TITLES[tab]}</h1></div>
-      <div className="top-actions"><span className="today-label">{formattedToday}</span><span className={'remote-status '+remoteState}>{remoteState === 'connected' ? 'En ligne' : remoteState === 'loading' ? 'Chargement…' : remoteState === 'error' ? 'Hors ligne' : 'Mode local'} · {pending} en attente</span>
-        <button className="sync-button" onClick={synchronize} disabled={remoteState === 'loading'}><span className="sync-dot"/>Mettre à jour</button>
-        <button className="logout-button" aria-label="Quitter la session" title="Quitter la session" onClick={async () => { try { await logout(); } catch (error) { alert(reportError('Déconnexion impossible.', error)); } finally { clearSession(); setUser(null); } }}>↗</button></div></div>
+      <div className="top-actions"><span className="today-label">{formattedToday}</span><span className={'remote-status ' + syncClass} role="status" aria-live="polite">{syncLabel}</span>
+        <button className="logout-button" aria-label="Quitter la session" title="Quitter la session" onClick={async () => { try { await logout(); } catch (error) { alert(reportError('Déconnexion impossible.', error)); } finally { clearSession(); setUser(null); setSessionMessage(''); } }}>↗</button></div></div>
       <main ref={mainRef}>
         {tab === 'dash' && can('tableau.voir') && <>
           <section className="dash-hero rise">
